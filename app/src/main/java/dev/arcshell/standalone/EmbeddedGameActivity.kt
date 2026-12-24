@@ -13,6 +13,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.BorderStroke
@@ -33,6 +37,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -56,6 +62,7 @@ import java.io.FileOutputStream
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import kotlin.math.hypot
 
 class EmbeddedGameActivity : ComponentActivity() {
     private var descriptor: ParcelFileDescriptor? = null
@@ -328,25 +335,93 @@ private fun PauseMenu(
         Row(Modifier.align(Alignment.TopEnd).padding(end = 18.dp, top = 28.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PadKey("R1", KeyEvent.KEYCODE_BUTTON_R1, view, 42); PadKey("R2", KeyEvent.KEYCODE_BUTTON_R2, view, 42)
         }
-        Column(Modifier.align(Alignment.BottomStart).padding(start = 22.dp, bottom = 24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Column(Modifier.align(Alignment.BottomStart).padding(start = 20.dp, bottom = 24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
             PadKey("▲", KeyEvent.KEYCODE_DPAD_UP, view)
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                PadKey("◀", KeyEvent.KEYCODE_DPAD_LEFT, view); PadKey("●", KeyEvent.KEYCODE_DPAD_CENTER, view); PadKey("▶", KeyEvent.KEYCODE_DPAD_RIGHT, view)
+                PadKey("◀", KeyEvent.KEYCODE_DPAD_LEFT, view); Spacer(Modifier.size(48.dp)); PadKey("▶", KeyEvent.KEYCODE_DPAD_RIGHT, view)
             }
             PadKey("▼", KeyEvent.KEYCODE_DPAD_DOWN, view)
         }
+        Box(Modifier.align(Alignment.BottomStart).padding(start = 175.dp, bottom = 12.dp)) { AnalogStick(view, GLRetroView.MOTION_SOURCE_ANALOG_LEFT, "L") }
+        Box(Modifier.align(Alignment.BottomEnd).padding(end = 175.dp, bottom = 12.dp)) { AnalogStick(view, GLRetroView.MOTION_SOURCE_ANALOG_RIGHT, "R") }
         Column(Modifier.align(Alignment.BottomEnd).padding(end = 22.dp, bottom = 30.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             // Match Android's hardware-gamepad translation used by the bundled PS2 core.
-            PadKey("△", KeyEvent.KEYCODE_BUTTON_X, view)
+            PadKey("△", KeyEvent.KEYCODE_BUTTON_Y, view)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                PadKey("□", KeyEvent.KEYCODE_BUTTON_Y, view); PadKey("○", KeyEvent.KEYCODE_BUTTON_A, view)
+                PadKey("□", KeyEvent.KEYCODE_BUTTON_X, view); PadKey("○", KeyEvent.KEYCODE_BUTTON_B, view)
             }
-            PadKey("✕", KeyEvent.KEYCODE_BUTTON_B, view)
+            PadKey("✕", KeyEvent.KEYCODE_BUTTON_A, view)
         }
         Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             PadKey("SELECT", KeyEvent.KEYCODE_BUTTON_SELECT, view, 46); PadKey("L3", KeyEvent.KEYCODE_BUTTON_THUMBL, view, 42)
             PadKey("START", KeyEvent.KEYCODE_BUTTON_START, view, 46); PadKey("R3", KeyEvent.KEYCODE_BUTTON_THUMBR, view, 42)
         }
+    }
+}
+
+@Composable private fun AnalogStick(view: GLRetroView, motionSource: Int, label: String) {
+    var knobX by remember(view) { mutableStateOf(0f) }
+    var knobY by remember(view) { mutableStateOf(0f) }
+    Box(Modifier.size(128.dp).pointerInput(view, motionSource) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val travel = minOf(size.width, size.height) * 0.30f
+            val heldDirections = mutableSetOf<Int>()
+
+            fun update(position: Offset) {
+                val dx = position.x - center.x
+                val dy = position.y - center.y
+                val distance = hypot(dx, dy).coerceAtLeast(1f)
+                val scale = minOf(1f, travel / distance)
+                val x = (dx * scale / travel).coerceIn(-1f, 1f)
+                val y = (dy * scale / travel).coerceIn(-1f, 1f)
+                knobX = x
+                knobY = y
+                view.sendMotionEvent(motionSource, x, y)
+                if (motionSource == GLRetroView.MOTION_SOURCE_ANALOG_LEFT) {
+                    val nextDirections = buildSet {
+                        if (x < -0.48f) add(KeyEvent.KEYCODE_DPAD_LEFT)
+                        if (x > 0.48f) add(KeyEvent.KEYCODE_DPAD_RIGHT)
+                        if (y < -0.48f) add(KeyEvent.KEYCODE_DPAD_UP)
+                        if (y > 0.48f) add(KeyEvent.KEYCODE_DPAD_DOWN)
+                    }
+                    (heldDirections - nextDirections).forEach { view.sendKeyEvent(KeyEvent.ACTION_UP, it) }
+                    (nextDirections - heldDirections).forEach { view.sendKeyEvent(KeyEvent.ACTION_DOWN, it) }
+                    heldDirections.clear()
+                    heldDirections.addAll(nextDirections)
+                }
+            }
+
+            fun release() {
+                view.sendMotionEvent(motionSource, 0f, 0f)
+                heldDirections.forEach { view.sendKeyEvent(KeyEvent.ACTION_UP, it) }
+                heldDirections.clear()
+                knobX = 0f
+                knobY = 0f
+            }
+
+            update(down.position)
+            try {
+                drag(down.id) { change ->
+                    update(change.position)
+                    change.consume()
+                }
+            } finally {
+                release()
+            }
+        }
+    }) {
+        Canvas(Modifier.fillMaxSize()) {
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val outerRadius = size.minDimension * 0.46f
+            val travel = size.minDimension * 0.30f
+            drawCircle(Color(0x66263044), outerRadius, center)
+            drawCircle(Color(0xAA9B8CFF), outerRadius, center, style = Stroke(size.minDimension * 0.035f))
+            drawCircle(Color(0xCC9B8CFF), size.minDimension * 0.20f, Offset(center.x + knobX * travel, center.y + knobY * travel))
+            drawCircle(Color(0x99FFFFFF), size.minDimension * 0.20f, Offset(center.x + knobX * travel, center.y + knobY * travel), style = Stroke(size.minDimension * 0.018f))
+        }
+        Text(label, color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 7.dp))
     }
 }
 

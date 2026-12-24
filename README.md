@@ -21,7 +21,7 @@ Bundled ARM64 core libraries are present for NES, SNES, Game Boy and Game Boy Co
 1. Install the APK for your device architecture.
 2. In **Library**, choose **Import** and select a game file you are legally allowed to use. ArcShell detects common formats; for an ambiguous file such as an ISO, choose its console when asked.
 3. For PS2, open **Settings → PS2 firmware** and import a BIOS dumped from your own console. ArcShell copies it into its app-private PCSX2 BIOS directory. The BIOS is not included in this repository or APK.
-4. Return to **Library** and press **Play**. Use the on-screen controls or a compatible connected controller.
+4. Return to **Library** and press **Play**. Use the four-way D-pad, dual analog sticks, face and shoulder buttons, or a compatible connected controller.
 5. Open **Guide** in the launcher for the in-app walkthrough. While playing, Pause or Android Back opens Resume, Save State, Load State, and Exit.
 
 Save states can be large and may depend on the game and core version. Keep ordinary game saves as well.
