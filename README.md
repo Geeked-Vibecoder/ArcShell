@@ -49,3 +49,12 @@ LibretroDroid's license is included as `LICENSE-LIBRETRODROID.txt`. `CORE-BINARI
 
 Open the in-app **Guide** for usage help. The detailed development walkthrough remains in the local development folder and is not published because it contains personal device and file paths.
 
+
+## Downloads
+
+Install the APK that matches your Android device:
+
+- [Android phones and tablets (ARM64)](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.0-arm64-v8a.apk)
+- [MuMu and other x86_64 emulators](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.0-x86_64.apk)
+
+Both release APKs are signed. Android 11 or newer is required.
