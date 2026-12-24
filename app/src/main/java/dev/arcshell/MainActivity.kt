@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.documentfile.provider.DocumentFile
 import dev.arcshell.catalog.CatalogRepository
 import dev.arcshell.data.*
 import dev.arcshell.download.DownloadWorker
@@ -33,8 +34,11 @@ import androidx.work.WorkManager
 import androidx.work.WorkInfo
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import coil.compose.AsyncImage
 import java.io.File
+import java.security.MessageDigest
 
 private val Ink = Color(0xFF090B10)
 private val Panel = Color(0xFF141821)
@@ -68,18 +72,35 @@ private fun ArcShellApp() {
     var status by remember { mutableStateOf("Ready · local library stays on this device") }
     var dialog by remember { mutableStateOf<String?>(null) }
     var gameToAssign by remember { mutableStateOf<GameEntity?>(null) }
+    var pendingAssignments by remember { mutableStateOf<List<GameEntity>>(emptyList()) }
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            val name = runCatching {
-                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getString(0) else null
-                }
-            }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':') ?: "Imported game"
+            val name = displayName(context, uri)
             val platform = dev.arcshell.runner.CoreRegistry.detectPlatform(name)
-            val game = GameEntity("local-${uri.hashCode()}", name, platform ?: "Other", localPath = uri.toString(), runnerType = "AUTO")
+            val game = GameEntity(localGameId(uri.toString()), name, platform ?: "Other", localPath = uri.toString(), runnerType = "AUTO")
             db.games().put(game)
             if (platform == null) gameToAssign = game else status = "Imported $name · $platform"
+        }
+    }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
+        if (treeUri != null) scope.launch {
+            runCatching { context.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            status = "Scanning ROM folder and subfolders…"
+            runCatching {
+                withContext(Dispatchers.IO) { scanRomFolder(context, treeUri) }
+            }.onSuccess { result ->
+                db.games().putAll(result.detected + result.ambiguous)
+                if (result.ambiguous.isNotEmpty()) {
+                    pendingAssignments = result.ambiguous.drop(1)
+                    gameToAssign = result.ambiguous.first()
+                }
+                status = buildString {
+                    append("Scanned ${result.filesSeen} files · imported ${result.detected.size} detected games")
+                    if (result.ambiguous.isNotEmpty()) append(" · ${result.ambiguous.size} need a console choice")
+                    if (result.ignoredFiles > 0) append(" · skipped ${result.ignoredFiles} non-game files")
+                }
+            }.onFailure { status = "Could not scan folder: ${it.message ?: "file access failed"}" }
         }
     }
     val landscape = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
@@ -102,7 +123,7 @@ private fun ArcShellApp() {
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
-                "Library" -> LibraryScreen(games, grid, { grid = !grid }, { importer.launch(arrayOf("*/*")) }, { game ->
+                "Library" -> LibraryScreen(games, grid, { grid = !grid }, { importer.launch(arrayOf("*/*")) }, { folderPicker.launch(null) }, { game ->
                     when (val result = RunnerRegistry().launch(context, game)) {
                         is dev.arcshell.runner.RunnerResult.Launched -> { scope.launch { db.games().put(game.copy(lastPlayed = System.currentTimeMillis())) }; status = "Launching ${game.title}" }
                         is dev.arcshell.runner.RunnerResult.Failed -> dialog = result.message
@@ -136,26 +157,30 @@ private fun ArcShellApp() {
     }
     dialog?.let { message -> AlertDialog(onDismissRequest = { dialog = null }, title = { Text("ArcShell") }, text = { Text(message) }, confirmButton = { TextButton(onClick = { dialog = null }) { Text("OK") } }, containerColor = Panel) }
     gameToAssign?.let { pending ->
+        fun advanceAssignment() {
+            gameToAssign = pendingAssignments.firstOrNull()
+            pendingAssignments = pendingAssignments.drop(1)
+        }
         AlertDialog(onDismissRequest = { gameToAssign = null }, title = { Text("Choose console") },
             text = { Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
-                Text("ArcShell could not identify ${pending.title}. Choose the system this file belongs to.", color = Muted)
+                Text("ArcShell could not identify ${pending.title}. Choose the system this file belongs to.${if (pendingAssignments.isNotEmpty()) " ${pendingAssignments.size} more waiting." else ""}", color = Muted)
                 dev.arcshell.runner.CoreRegistry.platformChoices.forEach { platform ->
                     TextButton(onClick = {
                         val translation = platform in listOf("PS3", "Nintendo Switch", "Original Xbox", "Windows PC")
                         val updated = pending.copy(platform = platform, runnerType = if (translation) "TRANSLATION_LAYER" else "AUTO")
                         scope.launch { db.games().put(updated) }
                         status = "Assigned ${pending.title} · $platform"
-                        gameToAssign = null
+                        advanceAssignment()
                     }, modifier = Modifier.fillMaxWidth()) { Text(platform, modifier = Modifier.fillMaxWidth()) }
                 }
-            } }, confirmButton = { TextButton(onClick = { gameToAssign = null }) { Text("Later") } }, containerColor = Panel)
+            } }, confirmButton = { TextButton(onClick = { advanceAssignment() }) { Text("Later") } }, containerColor = Panel)
     }
 }
 
 @Composable private fun tabIcon(item: String) = when(item) { "Library" -> Icons.Default.SportsEsports; "Catalog" -> Icons.Default.Explore; "Guide" -> Icons.Default.MenuBook; else -> Icons.Default.Settings }
 
 @Composable
-private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -> Unit, onImport: () -> Unit, onPlay: (GameEntity) -> Unit) {
+private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -> Unit, onImport: () -> Unit, onScanFolder: () -> Unit, onPlay: (GameEntity) -> Unit) {
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("All") }
     val visibleGames = remember(games, query, filter) {
@@ -169,7 +194,10 @@ private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -
         Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("${games.size} ITEMS", color = Muted, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
             OutlinedButton(onClick = onToggle) { Icon(if (grid) Icons.Default.ViewCarousel else Icons.Default.GridView, null); Spacer(Modifier.width(6.dp)); Text(if (grid) "Carousel" else "Grid") }
-            Spacer(Modifier.width(8.dp)); Button(onClick = onImport) { Icon(Icons.Default.Add, null); Text(" Import") }
+        }
+        Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onImport, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Add, null); Text(" Import file") }
+            OutlinedButton(onClick = onScanFolder, modifier = Modifier.weight(1f)) { Icon(Icons.Default.FolderOpen, null); Text(" Scan folder") }
         }
         OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, leadingIcon = { Icon(Icons.Default.Search, null) }, trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, "Clear search") } }, placeholder = { Text("Search games or consoles") })
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 10.dp)) {
@@ -184,9 +212,9 @@ private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -
 
 @Composable private fun GuideScreen(onLibrary: () -> Unit, onCatalog: () -> Unit, onSettings: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        GuidePanel("1 · Add a game", "Open Library and tap Import. Choose a game file you already own; ArcShell will detect its console when possible. If it cannot, select the console from the list.", "Open Library", onLibrary)
+        GuidePanel("1 · Add a game", "In Library, tap Import file for one game or Scan folder to search that folder and all nested folders. ArcShell detects consoles from file types and folder names; it asks you only when a disc image is ambiguous.", "Open Library", onLibrary)
         GuidePanel("2 · Start playing", "Tap Play on an imported game. The app uses its bundled core for supported systems. Touch controls include a D-pad, two analog sticks, face buttons, and shoulder buttons. Compatible Bluetooth or USB controllers can also send input.", "Go to Library", onLibrary)
-        GuidePanel("3 · Set up PS2", "Import a BIOS dumped from your own PS2 in Settings → PS2 firmware. Then import your PS2 game image and launch it from Library. PS2 needs a capable device and graphics support; speed and compatibility vary by game.", "PS2 settings", onSettings)
+        GuidePanel("3 · Set up PS2", "Import a BIOS dumped from your own PS2 in Settings → PS2 firmware. Then import your PS2 game image and launch it from Library. ArcShell selects its PS2 core for your device, starts at native 1× resolution, and uses OpenGL ES on ARM64. Speed and compatibility still vary by game and device.", "PS2 settings", onSettings)
         GuidePanel("4 · Pause and save", "While a game is open, tap Pause or press Android Back. Choose Save State or Load State in the pause panel. Save states can be large and are tied to the game and core version.", null, {})
         GuidePanel("5 · Find homebrew", "Catalog is for legal homebrew and feeds you trust. Add a feed in Settings, then sync it from Catalog. ArcShell does not include commercial game files or console firmware.", "Open Catalog", onCatalog)
         GuidePanel("If a game will not start", "Check that the file is fully copied and assigned to the right console. For PS2, confirm a valid BIOS is imported. If it still fails, note the game, device, and any message shown by ArcShell.", null, {})
@@ -321,6 +349,68 @@ private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -
 }
 @Composable private fun EmptyPanel(title: String, body: String) { Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp)) { Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) { Icon(Icons.Default.SportsEsports, null, tint = Accent, modifier = Modifier.size(42.dp)); Text(title, color = Color.White, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 10.dp)); Text(body, color = Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 5.dp)) } } }
 private fun formatSize(bytes: Long): String = when { bytes <= 0 -> "size unknown"; bytes < 1_000_000 -> "${bytes / 1000} KB"; else -> "${bytes / 1_000_000} MB" }
+
+private data class RomFolderScan(
+    val detected: List<GameEntity>,
+    val ambiguous: List<GameEntity>,
+    val filesSeen: Int,
+    val ignoredFiles: Int
+)
+
+private fun scanRomFolder(context: android.content.Context, treeUri: android.net.Uri): RomFolderScan {
+    val root = DocumentFile.fromTreeUri(context, treeUri) ?: error("The selected folder is not available")
+    val folders = java.util.ArrayDeque<Pair<DocumentFile, String>>()
+    folders.add(root to (root.name ?: ""))
+    val visited = HashSet<String>()
+    val detected = mutableListOf<GameEntity>()
+    val ambiguous = mutableListOf<GameEntity>()
+    var filesSeen = 0
+    var ignored = 0
+
+    while (folders.isNotEmpty()) {
+        val (folder, relativePath) = folders.removeLast()
+        if (!visited.add(folder.uri.toString())) continue
+        val children = runCatching { folder.listFiles().toList() }.getOrElse { emptyList() }
+        for (child in children) {
+            val name = child.name ?: continue
+            val childPath = if (relativePath.isBlank()) name else "$relativePath/$name"
+            if (child.isDirectory) {
+                folders.add(child to childPath)
+            } else if (child.isFile) {
+                filesSeen++
+                val platform = dev.arcshell.runner.CoreRegistry.detectPlatform(name, childPath)
+                if (platform != null || dev.arcshell.runner.CoreRegistry.isPotentialGameFile(name)) {
+                    val path = child.uri.toString()
+                    val game = GameEntity(
+                        id = localGameId(path),
+                        title = name,
+                        platform = platform ?: "Other",
+                        localPath = path,
+                        fileSizeBytes = child.length(),
+                        runnerType = "AUTO"
+                    )
+                    if (platform == null) ambiguous.add(game) else detected.add(game)
+                } else {
+                    ignored++
+                }
+            }
+        }
+    }
+    return RomFolderScan(detected, ambiguous, filesSeen, ignored)
+}
+
+private fun displayName(context: android.content.Context, uri: android.net.Uri): String = runCatching {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) cursor.getString(0) else null
+    }
+}.getOrNull()?.takeIf { it.isNotBlank() }
+    ?: uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')
+    ?: "Imported game"
+
+private fun localGameId(uri: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(uri.toByteArray())
+    return "local-" + digest.take(12).joinToString("") { "%02x".format(it) }
+}
 
 
 

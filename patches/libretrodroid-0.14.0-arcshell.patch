@@ -1,0 +1,310 @@
+diff --git a/libretrodroid/build.gradle b/libretrodroid/build.gradle
+index a64dea7..badf355 100644
+--- a/libretrodroid/build.gradle
++++ b/libretrodroid/build.gradle
+@@ -13,6 +13,7 @@ android {
+     defaultConfig {
+         minSdkVersion 21
+         targetSdkVersion 31
++        ndk { abiFilters "x86_64", "arm64-v8a" }
+         versionCode 1
+         versionName "1.0"
+ 
+@@ -77,3 +78,6 @@ dependencies {
+     androidTestImplementation 'androidx.test.ext:junit:1.1.3'
+     androidTestImplementation 'androidx.test.espresso:espresso-core:3.4.0'
+ }
++
++
++
+diff --git a/libretrodroid/src/main/cpp/environment.cpp b/libretrodroid/src/main/cpp/environment.cpp
+index 941de81..3185e93 100644
+--- a/libretrodroid/src/main/cpp/environment.cpp
++++ b/libretrodroid/src/main/cpp/environment.cpp
+@@ -17,6 +17,8 @@
+ 
+ #define MODULE_NAME_CORE "Libretro Core"
+ 
++#include <algorithm>
++#include <cctype>
+ #include <utility>
+ #include <vector>
+ #include <string>
+@@ -108,6 +110,113 @@ bool Environment::environment_handle_set_variables(const struct retro_variable*
+     return true;
+ }
+ 
++void Environment::registerCoreOption(
++    const char* key,
++    const char* description,
++    const char* defaultValue,
++    const struct retro_core_option_value* values
++) {
++    if (key == nullptr || key[0] == '\0') {
++        return;
++    }
++
++    auto current = variables[std::string(key)];
++    current.key = key;
++    if (description != nullptr) {
++        current.description = description;
++    }
++
++    bool configuredValueIsValid = false;
++    if (values != nullptr) {
++        for (unsigned index = 0; index < RETRO_NUM_CORE_OPTION_VALUES_MAX && values[index].value != nullptr; ++index) {
++            if (current.value == values[index].value) {
++                configuredValueIsValid = true;
++                break;
++            }
++        }
++
++        // ArcShell cannot provide libretro's shared Vulkan device, so replace the
++        // PCEE2 default with the fastest renderer this GLES frontend can host. The
++        // exact option labels vary by core build (for example "opengl" vs
++        // "OpenGL (Hardware)"). Prefer OpenGL when exposed, otherwise Software.
++        std::string requestedRenderer = current.value;
++        std::transform(requestedRenderer.begin(), requestedRenderer.end(), requestedRenderer.begin(),
++            [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
++        if (std::strcmp(key, "pcsx2_renderer") == 0 &&
++            (requestedRenderer.empty() || requestedRenderer == "__arcshell_auto_gles__" ||
++             requestedRenderer.find("vulkan") != std::string::npos)) {
++            configuredValueIsValid = false;
++            const char* softwareValue = nullptr;
++            for (unsigned index = 0; index < RETRO_NUM_CORE_OPTION_VALUES_MAX && values[index].value != nullptr; ++index) {
++                std::string normalizedValue(values[index].value);
++                std::transform(normalizedValue.begin(), normalizedValue.end(), normalizedValue.begin(),
++                    [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
++                if (normalizedValue.find("opengl") != std::string::npos) {
++                    current.value = values[index].value;
++                    configuredValueIsValid = true;
++                    break;
++                }
++                if (normalizedValue.find("software") != std::string::npos) {
++                    softwareValue = values[index].value;
++                }
++            }
++            if (!configuredValueIsValid && softwareValue != nullptr) {
++                current.value = softwareValue;
++                configuredValueIsValid = true;
++            }
++        }
++    } else {
++        configuredValueIsValid = !current.value.empty();
++    }
++
++    if (!configuredValueIsValid) {
++        if (defaultValue != nullptr) {
++            current.value = defaultValue;
++        } else if (values != nullptr && values[0].value != nullptr) {
++            current.value = values[0].value;
++        }
++    }
++
++    if (std::strcmp(key, "pcsx2_renderer") == 0) {
++        LOGI("PS2 renderer option registered as %s", current.value.c_str());
++    }
++
++    variables[std::string(key)] = std::move(current);
++}
++
++bool Environment::environment_handle_set_core_options(const struct retro_core_option_definition* received) {
++    if (received == nullptr) {
++        return false;
++    }
++
++    for (unsigned index = 0; received[index].key != nullptr; ++index) {
++        registerCoreOption(
++            received[index].key,
++            received[index].desc,
++            received[index].default_value,
++            received[index].values
++        );
++    }
++    return true;
++}
++
++bool Environment::environment_handle_set_core_options_v2(const struct retro_core_options_v2* received) {
++    if (received == nullptr || received->definitions == nullptr) {
++        return false;
++    }
++
++    for (unsigned index = 0; received->definitions[index].key != nullptr; ++index) {
++        const auto& option = received->definitions[index];
++        registerCoreOption(
++            option.key,
++            option.desc_categorized != nullptr ? option.desc_categorized : option.desc,
++            option.default_value,
++            option.values
++        );
++    }
++    return true;
++}
++
+ bool Environment::environment_handle_get_variable(struct retro_variable* requested) {
+     LOGD("Variable requested %s", requested->key);
+     auto foundVariable = variables.find(std::string(requested->key));
+@@ -248,6 +357,35 @@ bool Environment::handle_callback_environment(unsigned cmd, void *data) {
+             LOGD("Called RETRO_ENVIRONMENT_SET_VARIABLES");
+             return environment_handle_set_variables(static_cast<const struct retro_variable*>(data));
+ 
++        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS:
++            LOGD("Called RETRO_ENVIRONMENT_SET_CORE_OPTIONS");
++            return environment_handle_set_core_options(static_cast<const struct retro_core_option_definition*>(data));
++
++        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL: {
++            LOGD("Called RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL");
++            const auto* options = static_cast<const struct retro_core_options_intl*>(data);
++            return options != nullptr && environment_handle_set_core_options(
++                options->local != nullptr ? options->local : options->us
++            );
++        }
++
++        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2:
++            LOGD("Called RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2");
++            return environment_handle_set_core_options_v2(static_cast<const struct retro_core_options_v2*>(data));
++
++        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL: {
++            LOGD("Called RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL");
++            const auto* options = static_cast<const struct retro_core_options_v2_intl*>(data);
++            return options != nullptr && environment_handle_set_core_options_v2(
++                options->local != nullptr ? options->local : options->us
++            );
++        }
++
++        case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
++            LOGD("Called RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION");
++            *((unsigned*) data) = 2;
++            return true;
++
+         case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: {
+             LOGD("Called RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE. Is dirty?: %d", dirtyVariables);
+             *((bool*) data) = dirtyVariables;
+diff --git a/libretrodroid/src/main/cpp/environment.h b/libretrodroid/src/main/cpp/environment.h
+index 9f4a06c..56531c7 100644
+--- a/libretrodroid/src/main/cpp/environment.h
++++ b/libretrodroid/src/main/cpp/environment.h
+@@ -110,6 +110,14 @@ public:
+ 
+ private:
+     bool environment_handle_set_variables(const struct retro_variable* received);
++    bool environment_handle_set_core_options(const struct retro_core_option_definition* received);
++    bool environment_handle_set_core_options_v2(const struct retro_core_options_v2* received);
++    void registerCoreOption(
++        const char* key,
++        const char* description,
++        const char* defaultValue,
++        const struct retro_core_option_value* values
++    );
+     bool environment_handle_get_variable(struct retro_variable* requested);
+     bool environment_handle_set_controller_info(const struct retro_controller_info* received);
+     bool environment_handle_set_hw_render(struct retro_hw_render_callback* hw_render_callback);
+diff --git a/libretrodroid/src/main/cpp/input.cpp b/libretrodroid/src/main/cpp/input.cpp
+index f52cec7..6a9cb5e 100644
+--- a/libretrodroid/src/main/cpp/input.cpp
++++ b/libretrodroid/src/main/cpp/input.cpp
+@@ -31,6 +31,31 @@ int16_t Input::getInputState(unsigned port, unsigned device, unsigned index, uns
+ 
+     switch (device) {
+         case RETRO_DEVICE_JOYPAD: {
++            // Some cores (including PCSX2) request the whole RetroPad state via
++            // RETRO_DEVICE_ID_JOYPAD_MASK instead of polling each button ID.
++            if (id == RETRO_DEVICE_ID_JOYPAD_MASK) {
++                uint16_t mask = 0;
++                for (unsigned button = 0; button <= RETRO_DEVICE_ID_JOYPAD_R3; button++) {
++                    bool pressed = anyPressed(port, button);
++                    switch (button) {
++                        case RETRO_DEVICE_ID_JOYPAD_LEFT:
++                            pressed = pressed || pads[port].dpadXAxis == -1;
++                            break;
++                        case RETRO_DEVICE_ID_JOYPAD_RIGHT:
++                            pressed = pressed || pads[port].dpadXAxis == 1;
++                            break;
++                        case RETRO_DEVICE_ID_JOYPAD_UP:
++                            pressed = pressed || pads[port].dpadYAxis == -1;
++                            break;
++                        case RETRO_DEVICE_ID_JOYPAD_DOWN:
++                            pressed = pressed || pads[port].dpadYAxis == 1;
++                            break;
++                    }
++                    if (pressed) mask |= static_cast<uint16_t>(1u << button);
++                }
++                return static_cast<int16_t>(mask);
++            }
++
+             switch (id) {
+                 case RETRO_DEVICE_ID_JOYPAD_LEFT: {
+                     bool axis = pads[port].dpadXAxis == -1;
+diff --git a/libretrodroid/src/main/cpp/libretrodroid.cpp b/libretrodroid/src/main/cpp/libretrodroid.cpp
+index 60640c4..3721582 100644
+--- a/libretrodroid/src/main/cpp/libretrodroid.cpp
++++ b/libretrodroid/src/main/cpp/libretrodroid.cpp
+@@ -409,6 +409,17 @@ void LibretroDroid::destroy() {
+ 
+     LOGD("Performing libretrodroid destroy");
+ 
++    // Activity teardown can race a failed or already completed core lifecycle. Keep
++    // destroy idempotent: dereferencing a missing core here used to segfault Android
++    // while the user was returning to the library.
++    if (!core) {
++        LOGW("Skipping libretrodroid core shutdown because no core is active");
++        resetGlobalVariables();
++        Environment::getInstance().deinitialize();
++        VFS::getInstance().deinitialize();
++        return;
++    }
++
+     if (Environment::getInstance().getHwContextDestroy() != nullptr) {
+         Environment::getInstance().getHwContextDestroy()();
+     }
+@@ -416,11 +427,7 @@ void LibretroDroid::destroy() {
+     core->retro_unload_game();
+     core->retro_deinit();
+ 
+-    video = nullptr;
+-    core = nullptr;
+-    rumble = nullptr;
+-    fpsSync = nullptr;
+-    audio = nullptr;
++    resetGlobalVariables();
+ 
+     Environment::getInstance().deinitialize();
+     VFS::getInstance().deinitialize();
+@@ -573,10 +580,19 @@ void LibretroDroid::reset() {
+ std::pair<int8_t*, size_t> LibretroDroid::serializeState() {
+     std::lock_guard<std::mutex> lock(coreLock);
+ 
++    if (!core->retro_serialize_size || !core->retro_serialize) {
++        return std::pair<int8_t*, size_t>(nullptr, 0);
++    }
+     size_t size = core->retro_serialize_size();
+-    auto data = new int8_t[size];
++    if (size == 0) {
++        return std::pair<int8_t*, size_t>(nullptr, 0);
++    }
+ 
+-    core->retro_serialize(data, size);
++    auto data = new int8_t[size]();
++    if (!core->retro_serialize(data, size)) {
++        delete[] data;
++        return std::pair<int8_t*, size_t>(nullptr, 0);
++    }
+ 
+     return std::pair(data, size);
+ }
+diff --git a/libretrodroid/src/main/cpp/libretrodroidjni.cpp b/libretrodroid/src/main/cpp/libretrodroidjni.cpp
+index 2ec15cf..4d7c79b 100644
+--- a/libretrodroid/src/main/cpp/libretrodroidjni.cpp
++++ b/libretrodroid/src/main/cpp/libretrodroidjni.cpp
+@@ -199,7 +199,10 @@ JNIEXPORT jbyteArray JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_seri
+         auto [data, size] = LibretroDroid::getInstance().serializeState();
+ 
+         jbyteArray result = env->NewByteArray(size);
+-        env->SetByteArrayRegion(result, 0, size, data);
++        if (size > 0 && data) {
++            env->SetByteArrayRegion(result, 0, size, data);
++        }
++        delete[] data;
+ 
+         return result;
+ 

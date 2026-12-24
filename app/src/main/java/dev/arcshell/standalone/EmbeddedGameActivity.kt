@@ -3,6 +3,7 @@ package dev.arcshell.standalone
 import android.net.Uri
 import android.app.ActivityManager
 import android.os.Bundle
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.view.KeyEvent
@@ -41,6 +42,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.Lifecycle
@@ -73,23 +75,59 @@ class EmbeddedGameActivity : ComponentActivity() {
         val title = intent.getStringExtra(EXTRA_TITLE).orEmpty()
         val platform = intent.getStringExtra(EXTRA_PLATFORM).orEmpty()
         val path = intent.getStringExtra(EXTRA_PATH).orEmpty()
-        val core = CoreRegistry.coreFor(platform)
+        val arm64Device = Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a"
+        val core = CoreRegistry.coreFor(platform, preferArm64Ps2 = arm64Device)
         if (core == null || path.isBlank()) { toastAndClose("No embedded core or game file for $platform"); return }
         if (platform.equals("PS2", ignoreCase = true)) {
             val graphics = getSystemService(ACTIVITY_SERVICE) as ActivityManager
-            if (graphics.deviceConfigurationInfo.reqGlEsVersion < 0x00030001) {
-                toastAndClose("PS2 needs OpenGL ES 3.1 or newer. This device reports an older graphics API.")
+            val requiredGles = if (core.libraryName.contains("armsx2")) 0x00030002 else 0x00030001
+            if (graphics.deviceConfigurationInfo.reqGlEsVersion < requiredGles) {
+                val requiredVersion = if (requiredGles >= 0x00030002) "3.2" else "3.1"
+                toastAndClose("This PS2 core needs OpenGL ES $requiredVersion or newer.")
                 return
             }
         }
-        if (path.startsWith("content:") && platform.equals("PS2", ignoreCase = true)) {
+        val stagePs2File = path.startsWith("content:") && platform.equals("PS2", ignoreCase = true)
+        val needsPreparation = stagePs2File || core.libraryName.contains("armsx2")
+        if (needsPreparation) {
             setContent { MaterialTheme { Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) { Text("Preparing PS2 game…", color = Color.White) } } }
             lifecycleScope.launch {
-                val staged = runCatching { withContext(Dispatchers.IO) { stageGameFile(Uri.parse(path), title) } }.getOrNull()
-                if (staged == null) { toastAndClose("Could not prepare the PS2 ISO. Check free storage and file access."); return@launch }
-                startCore(title, platform, staged.absolutePath, core)
+                val readyPath = if (stagePs2File) {
+                    runCatching { withContext(Dispatchers.IO) { stageGameFile(Uri.parse(path), title) } }.getOrNull()?.absolutePath
+                } else path
+                if (readyPath.isNullOrBlank()) { toastAndClose("Could not prepare the PS2 ISO. Check free storage and file access."); return@launch }
+                if (core.libraryName.contains("armsx2")) {
+                    val resourcesReady = runCatching { withContext(Dispatchers.IO) { installArmsx2Resources() } }.isSuccess
+                    if (!resourcesReady) { toastAndClose("Could not prepare the built-in ARMSX2 resources."); return@launch }
+                }
+                startCore(title, platform, readyPath, core)
             }
         } else startCore(title, platform, path, core)
+    }
+
+    private fun installArmsx2Resources() {
+        val root = File(filesDir, "system/pcsx2/resources").apply { mkdirs() }
+        val marker = File(root, ".arcshell-armsx2-resource-version")
+        val resourceVersion = "20261223-28dba6071d"
+        if (marker.isFile && marker.readText() == resourceVersion) return
+
+        fun copyAsset(assetName: String, target: File) {
+            target.parentFile?.mkdirs()
+            val temporary = File(target.parentFile, target.name + ".partial")
+            assets.open("armsx2-resources/$assetName").use { input ->
+                FileOutputStream(temporary).use { output -> input.copyTo(output, 128 * 1024) }
+            }
+            if (!temporary.renameTo(target)) {
+                temporary.copyTo(target, overwrite = true)
+                temporary.delete()
+            }
+        }
+
+        copyAsset("GameIndex.yaml", File(root, "GameIndex.yaml"))
+        assets.list("armsx2-resources/fonts").orEmpty().forEach { font ->
+            copyAsset("fonts/$font", File(root, "fonts/$font"))
+        }
+        marker.writeText(resourceVersion)
     }
 
     private fun stageGameFile(uri: Uri, title: String): File {
@@ -123,12 +161,25 @@ class EmbeddedGameActivity : ComponentActivity() {
             shader = if (platform.equals("PS2", ignoreCase = true)) ShaderConfig.Default else ShaderConfig.Sharp
             preferLowLatencyAudio = true
             rumbleEventsEnabled = true
-            if (core.libraryName.contains("pcee2")) {
-                variables = arrayOf(Variable("pcsx2_renderer", "Software", "PCSX2 software renderer"))
+            if (core.libraryName.contains("armsx2")) {
+                variables = arrayOf(
+                    Variable("armsx2_renderer", "OpenGL", "ARMSX2 graphics renderer"),
+                    Variable("armsx2_upscale", "1x (native)", "ARMSX2 internal resolution")
+                )
+            } else if (core.libraryName.contains("pcee2")) {
+                // ArcShell currently exposes a shared GLES context, but not libretro's
+                // Vulkan context negotiation. The native bridge chooses OpenGL if this
+                // core build exposes it, otherwise PCEE2's Software renderer.
+                // Native resolution and MTVU keep the default aimed at playable speed.
+                val multithreadedVu = if (Runtime.getRuntime().availableProcessors() >= 6) "ON" else "OFF"
+                variables = arrayOf(
+                    Variable("pcsx2_renderer", "__arcshell_auto_gles__", "PCSX2 graphics renderer"),
+                    Variable("pcsx2_upscale_multiplier", "1x Native (640x480)", "PCSX2 internal resolution"),
+                    Variable("pcsx2_mtvu", multithreadedVu, "Multi-threaded VU1")
+                )
             } else if (core.libraryName.contains("pcsx2")) {
                 // PCSX2 exposes two software renderers and rejects the generic "Software" value.
-                // The SW backend also avoids requiring the desktop OpenGL extensions unavailable
-                // in Android GLES frontends such as MuMu and the Android emulator.
+                // Keep the stable PCSX2 software renderer for x86 emulators.
                 variables = arrayOf(Variable("pcsx2_renderer", "Software (SW)", "PCSX2 software renderer"))
             }
             if (path.startsWith("content:")) {
@@ -273,10 +324,11 @@ class EmbeddedGameActivity : ComponentActivity() {
         return super.onGenericMotionEvent(event)
     }
     override fun onDestroy() {
-        retroView?.let { lifecycle.removeObserver(it); it.onDestroy() }
+        // GLRetroView owns native teardown through the Activity lifecycle. Calling its
+        // destroy method here as well could unload a core twice during exit.
+        super.onDestroy()
         retroView = null
         descriptor?.close(); descriptor = null
-        super.onDestroy()
     }
     private fun toastAndClose(message: String) { Toast.makeText(this, message, Toast.LENGTH_LONG).show(); finish() }
 
@@ -328,41 +380,65 @@ private fun PauseMenu(
 }
 
 @Composable private fun TouchControls(view: GLRetroView, modifier: Modifier) {
-    Box(modifier) {
+    BoxWithConstraints(modifier) {
+        val compact = maxWidth < 600.dp
+        val stickSize = if (compact) (maxWidth * 0.24f).coerceIn(80.dp, 108.dp) else 116.dp
+        val buttonSize = if (compact) 40 else 48
         Row(Modifier.align(Alignment.TopStart).padding(start = 18.dp, top = 28.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PadKey("L2", KeyEvent.KEYCODE_BUTTON_L2, view, 42); PadKey("L1", KeyEvent.KEYCODE_BUTTON_L1, view, 42)
+            PadKey("L2", KeyEvent.KEYCODE_BUTTON_L2, view, if (compact) 38 else 42); PadKey("L1", KeyEvent.KEYCODE_BUTTON_L1, view, if (compact) 38 else 42)
         }
-        Row(Modifier.align(Alignment.TopEnd).padding(end = 18.dp, top = 28.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PadKey("R1", KeyEvent.KEYCODE_BUTTON_R1, view, 42); PadKey("R2", KeyEvent.KEYCODE_BUTTON_R2, view, 42)
+        Row(Modifier.align(Alignment.TopEnd).padding(end = if (compact) 106.dp else 130.dp, top = 28.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PadKey("R1", KeyEvent.KEYCODE_BUTTON_R1, view, if (compact) 38 else 42); PadKey("R2", KeyEvent.KEYCODE_BUTTON_R2, view, if (compact) 38 else 42)
         }
-        Column(Modifier.align(Alignment.BottomStart).padding(start = 20.dp, bottom = 24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            PadKey("▲", KeyEvent.KEYCODE_DPAD_UP, view)
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                PadKey("◀", KeyEvent.KEYCODE_DPAD_LEFT, view); Spacer(Modifier.size(48.dp)); PadKey("▶", KeyEvent.KEYCODE_DPAD_RIGHT, view)
+        if (compact) {
+            DirectionPad(view, buttonSize, Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = stickSize + 42.dp))
+            FaceButtons(view, buttonSize, Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = stickSize + 42.dp))
+            AnalogStick(view, GLRetroView.MOTION_SOURCE_ANALOG_LEFT, "L", stickSize, Modifier.align(Alignment.BottomStart).padding(start = 18.dp, bottom = 10.dp))
+            AnalogStick(view, GLRetroView.MOTION_SOURCE_ANALOG_RIGHT, "R", stickSize, Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 10.dp))
+            Row(Modifier.align(Alignment.BottomCenter).padding(bottom = stickSize + 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                PadKey("SELECT", KeyEvent.KEYCODE_BUTTON_SELECT, view, 38)
+                PadKey("L3", KeyEvent.KEYCODE_BUTTON_THUMBL, view, 30)
+                PadKey("START", KeyEvent.KEYCODE_BUTTON_START, view, 38)
+                PadKey("R3", KeyEvent.KEYCODE_BUTTON_THUMBR, view, 30)
             }
-            PadKey("▼", KeyEvent.KEYCODE_DPAD_DOWN, view)
-        }
-        Box(Modifier.align(Alignment.BottomStart).padding(start = 175.dp, bottom = 12.dp)) { AnalogStick(view, GLRetroView.MOTION_SOURCE_ANALOG_LEFT, "L") }
-        Box(Modifier.align(Alignment.BottomEnd).padding(end = 175.dp, bottom = 12.dp)) { AnalogStick(view, GLRetroView.MOTION_SOURCE_ANALOG_RIGHT, "R") }
-        Column(Modifier.align(Alignment.BottomEnd).padding(end = 22.dp, bottom = 30.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            // Match Android's hardware-gamepad translation used by the bundled PS2 core.
-            PadKey("△", KeyEvent.KEYCODE_BUTTON_Y, view)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                PadKey("□", KeyEvent.KEYCODE_BUTTON_X, view); PadKey("○", KeyEvent.KEYCODE_BUTTON_B, view)
+        } else {
+            DirectionPad(view, buttonSize, Modifier.align(Alignment.BottomStart).padding(start = 20.dp, bottom = 24.dp))
+            FaceButtons(view, buttonSize, Modifier.align(Alignment.BottomEnd).padding(end = 22.dp, bottom = 30.dp))
+            AnalogStick(view, GLRetroView.MOTION_SOURCE_ANALOG_LEFT, "L", stickSize, Modifier.align(Alignment.BottomStart).padding(start = maxWidth * 0.25f, bottom = 12.dp))
+            AnalogStick(view, GLRetroView.MOTION_SOURCE_ANALOG_RIGHT, "R", stickSize, Modifier.align(Alignment.BottomEnd).padding(end = maxWidth * 0.25f, bottom = 12.dp))
+            Row(Modifier.align(Alignment.BottomCenter).padding(bottom = stickSize + 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PadKey("SELECT", KeyEvent.KEYCODE_BUTTON_SELECT, view, 46); PadKey("L3", KeyEvent.KEYCODE_BUTTON_THUMBL, view, 42)
+                PadKey("START", KeyEvent.KEYCODE_BUTTON_START, view, 46); PadKey("R3", KeyEvent.KEYCODE_BUTTON_THUMBR, view, 42)
             }
-            PadKey("✕", KeyEvent.KEYCODE_BUTTON_A, view)
-        }
-        Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            PadKey("SELECT", KeyEvent.KEYCODE_BUTTON_SELECT, view, 46); PadKey("L3", KeyEvent.KEYCODE_BUTTON_THUMBL, view, 42)
-            PadKey("START", KeyEvent.KEYCODE_BUTTON_START, view, 46); PadKey("R3", KeyEvent.KEYCODE_BUTTON_THUMBR, view, 42)
         }
     }
 }
 
-@Composable private fun AnalogStick(view: GLRetroView, motionSource: Int, label: String) {
+@Composable private fun DirectionPad(view: GLRetroView, size: Int, modifier: Modifier = Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        PadKey("▲", KeyEvent.KEYCODE_DPAD_UP, view, size)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            PadKey("◀", KeyEvent.KEYCODE_DPAD_LEFT, view, size); Spacer(Modifier.size(size.dp)); PadKey("▶", KeyEvent.KEYCODE_DPAD_RIGHT, view, size)
+        }
+        PadKey("▼", KeyEvent.KEYCODE_DPAD_DOWN, view, size)
+    }
+}
+
+@Composable private fun FaceButtons(view: GLRetroView, size: Int, modifier: Modifier = Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Match Android's hardware-gamepad translation used by the bundled PS2 core.
+        PadKey("△", KeyEvent.KEYCODE_BUTTON_Y, view, size)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            PadKey("□", KeyEvent.KEYCODE_BUTTON_X, view, size); Spacer(Modifier.size(size.dp)); PadKey("○", KeyEvent.KEYCODE_BUTTON_B, view, size)
+        }
+        PadKey("✕", KeyEvent.KEYCODE_BUTTON_A, view, size)
+    }
+}
+
+@Composable private fun AnalogStick(view: GLRetroView, motionSource: Int, label: String, diameter: Dp = 128.dp, modifier: Modifier = Modifier) {
     var knobX by remember(view) { mutableStateOf(0f) }
     var knobY by remember(view) { mutableStateOf(0f) }
-    Box(Modifier.size(128.dp).pointerInput(view, motionSource) {
+    Box(modifier.size(diameter).pointerInput(view, motionSource) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             val center = Offset(size.width / 2f, size.height / 2f)

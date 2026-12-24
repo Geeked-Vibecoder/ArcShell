@@ -14,7 +14,7 @@
 "pcsx2","pcsx2_libretro_android.so.zip","b1f80e6a40d34137bf10e431dbfb321b88096849b7d422236cd4de3ef37db403","libretro_pcsx2.so","10563664"
 "vita3k","vita3k_libretro_android.so.zip","0d3e9cbf5dd1502c12b86008877a7313427daa7accba2b96747769812ac9ce44","libretro_vita3k.so","32758992"
 x86_64-quicknes,quicknes_libretro_android.so.zip,51720530b267ef5937294d1f25439edf97734ce004331e58f981db9758359a2c,libquicknes_libretro_android.so,1341432
-pcee2-arm64-v8a,pcee2_libretro_android.so.zip,08e6bb7c8992b8e3015fe394d16f492a891bb1f4617dc6b8d8f3de7f48dc03e8,libpcee2_libretro_android.so,32216896
+"armsx2-arm64-v8a","armsx2_libretro_android.so.zip","92a4b26150409c08450e6b7ffc41aba9406c9f555df43c330cf56abf04b40f92","libarmsx2_libretro_android.so","34069544"
 pcee2-x86_64,pcee2_libretro_android.so.zip,81a960cadaaabf681ea10bce1d3eba5b371d0bb554378fe7e37cdbb4c0463b91,libpcee2_libretro_android.so,34840056
 play-arm64-v8a,play_libretro_android.so.zip,1bf20a22ca201409a53d7fbc865c29d9e8b6e1cbb6068e72c815eb4617bc4c94,libplay_libretro_android.so,5532488
 play-x86_64,play_libretro_android.so.zip,72cec871ae8db14d0b5e7b4338d39aae722c8febe897c7445adbc89018752dba,libplay_libretro_android.so,6121064

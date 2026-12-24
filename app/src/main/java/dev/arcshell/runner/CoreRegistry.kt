@@ -18,31 +18,72 @@ object CoreRegistry {
         EmbeddedCore("Dolphin Core", "libdolphin_libretro_android.so", setOf("gamecube", "nintendo gamecube", "wii", "nintendo wii")),
         EmbeddedCore("Citra Core", "libcitra_libretro_android.so", setOf("nintendo 3ds", "3ds")),
         EmbeddedCore("PCSX2 Core", "libpcsx2_libretro_android.so", setOf("ps2", "playstation 2")),
+        EmbeddedCore("ARMSX2 Core (ARM64)", "libarmsx2_libretro_android.so", setOf("ps2-armsx2")),
         EmbeddedCore("PCEE2 Core (experimental)", "libpcee2_libretro_android.so", setOf("ps2-pcee2")),
         EmbeddedCore("Play! Core (experimental)", "libplay_libretro_android.so", setOf("ps2-play")),
         EmbeddedCore("Vita3K Core", "libvita3k_libretro_android.so", setOf("ps vita", "playstation vita", "vita"))
     )
-    fun coreFor(platform: String): EmbeddedCore? {
+    fun coreFor(platform: String, preferArm64Ps2: Boolean = false): EmbeddedCore? {
         val normalized = platform.trim().lowercase()
+        if (normalized == "ps2" && preferArm64Ps2) {
+            // ARMSX2 has native ARM64 recompilers and an OpenGL ES 3.2 renderer that
+            // can use ArcShell's shared GLES context. The PCEE2 Vulkan path needs a
+            // context-negotiation interface ArcShell does not expose yet.
+            cores.firstOrNull { it.libraryName.contains("armsx2") }?.let { return it }
+        }
         return cores.firstOrNull { normalized in it.platforms }
     }
     fun all(): List<EmbeddedCore> = cores
 
-    fun detectPlatform(fileName: String): String? = when (fileName.substringAfterLast('.', "").lowercase()) {
-        "nes" -> "NES"
-        "sfc", "smc" -> "SNES"
-        "gb" -> "Game Boy"
-        "gbc" -> "Game Boy Color"
-        "gba" -> "Game Boy Advance"
-        "md", "gen", "smd" -> "Genesis"
-        "cue", "chd", "pbp" -> "PS1"
-        "nds" -> "Nintendo DS"
-        "n64", "z64", "v64" -> "Nintendo 64"
-        "gdi", "cdi" -> "Dreamcast"
-        "iso", "cso" -> null
-        "3ds", "cci", "cia" -> "Nintendo 3DS"
-        "xci", "nsp" -> "Nintendo Switch"
-        "exe", "msi" -> "Windows PC"
-        else -> null
+    fun detectPlatform(fileName: String, pathHint: String = ""): String? {
+        val extension = fileName.substringAfterLast('.', "").lowercase()
+        val byExtension = when (extension) {
+            "nes", "unf", "unif" -> "NES"
+            "sfc", "smc" -> "SNES"
+            "gb" -> "Game Boy"
+            "gbc" -> "Game Boy Color"
+            "gba" -> "Game Boy Advance"
+            "md", "gen", "smd" -> "Genesis"
+            "cue", "chd", "pbp" -> "PS1"
+            "nds" -> "Nintendo DS"
+            "n64", "z64", "v64" -> "Nintendo 64"
+            "gdi", "cdi" -> "Dreamcast"
+            "3ds", "cci", "cia" -> "Nintendo 3DS"
+            "xci", "nsp" -> "Nintendo Switch"
+            "wbfs", "wud", "wad" -> "Wii"
+            "exe", "msi" -> "Windows PC"
+            else -> null
+        }
+        if (byExtension != null) return byExtension
+
+        // Disc formats such as ISO and BIN are shared by several consoles. Use both the
+        // filename and its parent-folder trail so a tree like ROMs/PS2/Game.iso is automatic.
+        val hint = "$pathHint/$fileName"
+        fun has(pattern: String) = Regex(pattern, RegexOption.IGNORE_CASE).containsMatchIn(hint)
+        return when {
+            has("(?:^|[^a-z0-9])(?:ps2|playstation[ _-]*2)(?:$|[^a-z0-9])") -> "PS2"
+            has("(?:^|[^a-z0-9])(?:ps3|playstation[ _-]*3)(?:$|[^a-z0-9])") -> "PS3"
+            has("(?:^|[^a-z0-9])(?:ps vita|vita|playstation[ _-]*vita)(?:$|[^a-z0-9])") -> "PS Vita"
+            has("(?:^|[^a-z0-9])(?:psp|playstation[ _-]*portable)(?:$|[^a-z0-9])") -> "PSP"
+            has("(?:^|[^a-z0-9])(?:ps1|psx|playstation[ _-]*(?:1|one))(?:$|[^a-z0-9])") -> "PS1"
+            has("(?:^|[^a-z0-9])(?:game[ _-]*cube|gamecube|gc)(?:$|[^a-z0-9])") -> "GameCube"
+            has("(?:^|[^a-z0-9])(?:wii)(?:$|[^a-z0-9])") -> "Wii"
+            has("(?:^|[^a-z0-9])(?:3ds|nintendo[ _-]*3ds)(?:$|[^a-z0-9])") -> "Nintendo 3DS"
+            has("(?:^|[^a-z0-9])(?:switch|nintendo[ _-]*switch)(?:$|[^a-z0-9])") -> "Nintendo Switch"
+            has("(?:^|[^a-z0-9])(?:dreamcast|sega[ _-]*dc)(?:$|[^a-z0-9])") -> "Dreamcast"
+            has("(?:^|[^a-z0-9])(?:n64|nintendo[ _-]*64)(?:$|[^a-z0-9])") -> "Nintendo 64"
+            has("(?:^|[^a-z0-9])(?:nds|nintendo[ _-]*ds)(?:$|[^a-z0-9])") -> "Nintendo DS"
+            has("(?:^|[^a-z0-9])(?:snes|super[ _-]*nintendo|super[ _-]*famicom)(?:$|[^a-z0-9])") -> "SNES"
+            has("(?:^|[^a-z0-9])(?:nes|famicom)(?:$|[^a-z0-9])") -> "NES"
+            has("(?:^|[^a-z0-9])(?:genesis|mega[ _-]*drive)(?:$|[^a-z0-9])") -> "Genesis"
+            else -> null
+        }
     }
+
+    fun isPotentialGameFile(fileName: String): Boolean = fileName.substringAfterLast('.', "").lowercase() in setOf(
+        "nes", "unf", "unif", "sfc", "smc", "gb", "gbc", "gba", "md", "gen", "smd",
+        "cue", "chd", "pbp", "bin", "img", "iso", "cso", "zso", "gdi", "cdi", "nds",
+        "n64", "z64", "v64", "3ds", "cci", "cia", "xci", "nsp", "wbfs", "wud", "wad",
+        "rvz", "gcz", "elf", "pkg", "vpk", "exe", "msi"
+    )
 }

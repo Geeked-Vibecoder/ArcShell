@@ -76,6 +76,8 @@ class GLRetroView(
     private var isGameLoaded = false
     private var isEmulationReady = false
     private var isAborted = false
+    @Volatile private var nativeCreated = false
+    @Volatile private var nativeDestroyed = false
     @Volatile private var isPausedByUser = false
 
     private val retroGLEventsSubject = MutableSharedFlow<GLRetroEvents>(1)
@@ -111,13 +113,17 @@ class GLRetroView(
             data.immersiveMode,
             getDeviceLanguage()
         )
+        nativeCreated = true
         LibretroDroid.setRumbleEnabled(data.rumbleEventsEnabled)
         LibretroDroid.setViewportAlignment(data.viewportAlignment.value)
     }
 
     @OnLifecycleEvent(Lifecycle.Event.ON_DESTROY)
     fun onDestroy() = catchExceptions {
-        LibretroDroid.destroy()
+        if (nativeCreated && !nativeDestroyed) {
+            nativeDestroyed = true
+            LibretroDroid.destroy()
+        }
         lifecycle = null
     }
 
