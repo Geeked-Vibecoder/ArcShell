@@ -1,0 +1,39 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Three quiet shell ribs form a single ArcShell mark. -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M25,66 C27,43 39,28 54,27 C69,28 81,43 83,66"
+        android:strokeColor="#B6AAFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="5" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M35,67 C37,50 44,40 54,39 C64,40 71,50 73,67"
+        android:strokeColor="#9B8CFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="4" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M45,68 C46,57 49,51 54,49 C59,51 62,57 63,68"
+        android:strokeColor="#786BE0"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="4" />
+    <path
+        android:fillColor="#72E1C1"
+        android:pathData="M54,61 L59,67 L54,73 L49,67 Z" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M28,73 C36,79 45,82 54,82 C63,82 72,79 80,73"
+        android:strokeColor="#B6AAFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="5" />
+</vector>
