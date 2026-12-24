@@ -200,7 +200,8 @@ class EmbeddedGameActivity : ComponentActivity() {
         lifecycle.addObserver(view)
         setContent {
             var pauseMenuVisible by remember { mutableStateOf(false) }
-            var hasSaveState by remember { mutableStateOf(stateFile.isFile && stateFile.length() > 0L) }
+            var selectedSaveSlot by remember { mutableStateOf(1) }
+            var savedSlots by remember { mutableStateOf(readSaveSlots(stateFile)) }
             var stateBusy by remember { mutableStateOf(false) }
             var stateMessage by remember { mutableStateOf("") }
             val scope = rememberCoroutineScope()
@@ -232,49 +233,55 @@ class EmbeddedGameActivity : ComponentActivity() {
                     } else {
                         PauseMenu(
                             title = title,
-                            hasSaveState = hasSaveState,
+                            selectedSlot = selectedSaveSlot,
+                            savedSlots = savedSlots,
                             busy = stateBusy,
                             message = stateMessage,
+                            onSelectSlot = { selectedSaveSlot = it },
                             onResume = ::resumeGame,
                             onSave = {
                                 scope.launch {
                                     stateBusy = true
-                                    stateMessage = "Saving state…"
+                                    stateMessage = "Saving slot $selectedSaveSlot…"
                                     val result = runCatching {
                                         withContext(Dispatchers.IO) {
                                             val bytes = view.serializeState()
                                             check(bytes.isNotEmpty()) { "This core did not return a save state." }
-                                            stateFile.parentFile?.mkdirs()
-                                            val temporary = File(stateFile.parentFile, stateFile.name + ".tmp")
+                                            val slotFile = saveSlotFileFor(stateFile, selectedSaveSlot)
+                                            slotFile.parentFile?.mkdirs()
+                                            val temporary = File(slotFile.parentFile, slotFile.name + ".tmp")
                                             FileOutputStream(temporary).use { output ->
                                                 output.write(bytes)
                                                 output.fd.sync()
                                             }
                                             try {
-                                                Files.move(temporary.toPath(), stateFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                                                Files.move(temporary.toPath(), slotFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
                                             } catch (_: Exception) {
-                                                Files.move(temporary.toPath(), stateFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                                                Files.move(temporary.toPath(), slotFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
                                             }
+                                            slotFile
                                         }
                                     }
-                                    hasSaveState = result.isSuccess && stateFile.isFile && stateFile.length() > 0L
-                                    stateMessage = if (hasSaveState) "State saved · ${stateFile.length() / 1024} KB" else result.exceptionOrNull()?.message ?: "Could not save state."
+                                    savedSlots = readSaveSlots(stateFile)
+                                    val savedFile = result.getOrNull()
+                                    stateMessage = if (savedFile != null) "Slot $selectedSaveSlot saved · ${savedFile.length() / 1024} KB" else result.exceptionOrNull()?.message ?: "Could not save state."
                                     stateBusy = false
                                 }
                             },
                             onLoad = {
                                 scope.launch {
                                     stateBusy = true
-                                    stateMessage = "Loading state…"
+                                    stateMessage = "Loading slot $selectedSaveSlot…"
                                     val result = runCatching {
                                         withContext(Dispatchers.IO) {
-                                            check(stateFile.isFile && stateFile.length() > 0L) { "No save state for this game yet." }
-                                            view.unserializeState(stateFile.readBytes())
+                                            val slotFile = loadSlotFileFor(stateFile, selectedSaveSlot)
+                                            check(slotFile.isFile && slotFile.length() > 0L) { "Slot $selectedSaveSlot is empty." }
+                                            view.unserializeState(slotFile.readBytes())
                                         }
                                     }
                                     stateMessage = when {
                                         result.isFailure -> result.exceptionOrNull()?.message ?: "Could not load state."
-                                        result.getOrNull() == true -> "State loaded · game remains paused"
+                                        result.getOrNull() == true -> "Slot $selectedSaveSlot loaded · game remains paused"
                                         else -> "The core rejected this save state."
                                     }
                                     stateBusy = false
@@ -340,6 +347,18 @@ class EmbeddedGameActivity : ComponentActivity() {
         return File(File(filesDir, "save-states"), "$safeTitle-$suffix.state")
     }
 
+    private fun saveSlotFileFor(base: File, slot: Int): File = File(base.parentFile, "${base.nameWithoutExtension}-slot-$slot.state")
+
+    private fun loadSlotFileFor(base: File, slot: Int): File {
+        val file = saveSlotFileFor(base, slot)
+        // Keep older single-state saves available as slot 1 after upgrading.
+        return if (slot == 1 && !file.isFile && base.isFile) base else file
+    }
+
+    private fun readSaveSlots(base: File): Map<Int, Long> = (1..5).mapNotNull { slot ->
+        loadSlotFileFor(base, slot).takeIf { it.isFile && it.length() > 0L }?.let { slot to it.length() }
+    }.toMap()
+
     companion object {
         const val EXTRA_TITLE = "game_title"
         const val EXTRA_PLATFORM = "game_platform"
@@ -350,9 +369,11 @@ class EmbeddedGameActivity : ComponentActivity() {
 @Composable
 private fun PauseMenu(
     title: String,
-    hasSaveState: Boolean,
+    selectedSlot: Int,
+    savedSlots: Map<Int, Long>,
     busy: Boolean,
     message: String,
+    onSelectSlot: (Int) -> Unit,
     onResume: () -> Unit,
     onSave: () -> Unit,
     onLoad: () -> Unit,
@@ -370,8 +391,23 @@ private fun PauseMenu(
                 Text(title, color = Color.White, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(2.dp))
                 Button(onClick = onResume, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Resume game") }
-                OutlinedButton(onClick = onSave, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Save state") }
-                OutlinedButton(onClick = onLoad, enabled = hasSaveState && !busy, modifier = Modifier.fillMaxWidth()) { Text("Load state") }
+                Text("SAVE SLOTS", color = Color(0xFF9B8CFF), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    (1..5).forEach { slot ->
+                        val size = savedSlots[slot]
+                        OutlinedButton(
+                            onClick = { onSelectSlot(slot) },
+                            enabled = !busy,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 8.dp),
+                            border = BorderStroke(1.dp, if (selectedSlot == slot) Color(0xFF9B8CFF) else Color(0xFF303849))
+                        ) {
+                            Text(if (size == null) "$slot\nEmpty" else "$slot\n${size / (1024 * 1024)} MB", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+                OutlinedButton(onClick = onSave, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Save to slot $selectedSlot") }
+                OutlinedButton(onClick = onLoad, enabled = savedSlots.containsKey(selectedSlot) && !busy, modifier = Modifier.fillMaxWidth()) { Text("Load slot $selectedSlot") }
                 if (message.isNotBlank()) Text(message, color = Color(0xFFB9C0D0), style = MaterialTheme.typography.bodySmall)
                 TextButton(onClick = onExit, enabled = !busy, modifier = Modifier.align(Alignment.End)) { Text("Exit to library") }
             }

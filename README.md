@@ -57,7 +57,7 @@ Open the in-app **Guide** for usage help. The detailed development walkthrough r
 
 Install the APK that matches your Android device:
 
-- [Android phones and tablets (ARM64)](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.1-arm64-v8a.apk)
-- [MuMu and other x86_64 emulators](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.1-x86_64.apk)
+- [Android phones and tablets (ARM64)](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.2-arm64-v8a.apk)
+- [MuMu and other x86_64 emulators](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.2-x86_64.apk)
 
-Both release APKs are signed. Android 11 or newer is required. The 1.1 ARM64 APK bundles ARMSX2 and is 71.4 MB; the x86_64 APK is 23.6 MB.
+Both release APKs are signed. Android 11 or newer is required. The 1.2 release adds five save-state slots per game and can update the existing ArcShell 1.1 install in place when the matching ABI APK is installed.
