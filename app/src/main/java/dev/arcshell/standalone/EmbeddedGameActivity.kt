@@ -53,6 +53,7 @@ import com.swordfish.libretrodroid.GLRetroViewData
 import com.swordfish.libretrodroid.ShaderConfig
 import com.swordfish.libretrodroid.Variable
 import com.swordfish.libretrodroid.VirtualFile
+import dev.arcshell.data.AppSettings
 import dev.arcshell.runner.CoreRegistry
 import dev.arcshell.runner.EmbeddedCore
 import kotlinx.coroutines.Dispatchers
@@ -108,9 +109,13 @@ class EmbeddedGameActivity : ComponentActivity() {
                     toastAndClose("Original Xbox needs ArcShell's Vulkan display bridge, which is not wired into this build yet.")
                     return@launch
                 }
-                startCore(title, platform, readyPath, core)
+                val ps2Interpolation = AppSettings(this@EmbeddedGameActivity).ps2FrameInterpolationDefault().first()
+                startCore(title, platform, readyPath, core, ps2Interpolation)
             }
-        } else startCore(title, platform, path, core)
+        } else lifecycleScope.launch {
+            val ps2Interpolation = AppSettings(this@EmbeddedGameActivity).ps2FrameInterpolationDefault().first()
+            startCore(title, platform, path, core, ps2Interpolation)
+        }
     }
 
     private fun installArmsx2Resources() {
@@ -177,7 +182,7 @@ class EmbeddedGameActivity : ComponentActivity() {
         return target
     }
 
-    private fun startCore(title: String, platform: String, path: String, core: EmbeddedCore) {
+    private fun startCore(title: String, platform: String, path: String, core: EmbeddedCore, ps2Interpolation: Boolean) {
         val data = GLRetroViewData(this).apply {
             coreFilePath = core.libraryName
             if (platform.equals("PS2", ignoreCase = true)) openGLESVersion = 3
@@ -218,6 +223,8 @@ class EmbeddedGameActivity : ComponentActivity() {
             }
         }
         val view = GLRetroView(this, data)
+        val isPs2 = platform.equals("PS2", ignoreCase = true)
+        view.setFrameInterpolation(isPs2 && ps2Interpolation, windowManager.defaultDisplay.refreshRate)
         retroView = view
         val stateFile = stateFileFor(title, platform, path, core.libraryName)
         // Several libretro cores (including PCSX2) leave port 0 disconnected until the
@@ -250,7 +257,17 @@ class EmbeddedGameActivity : ComponentActivity() {
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
                     AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
                     if (!pauseMenuVisible) TouchControls(view, Modifier.fillMaxSize())
-                    Text("$title · ${core.displayName}", color = Color.White.copy(alpha = 0.65f), modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp))
+                    Column(Modifier.align(Alignment.TopCenter).padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("$title · ${core.displayName}", color = Color.White.copy(alpha = 0.65f))
+                        if (isPs2 && ps2Interpolation) {
+                            val refresh = windowManager.defaultDisplay.refreshRate
+                            Text(
+                                if (refresh >= 119f) "PS2 GLES blend · midpoint + real frame" else "PS2 GLES midpoint blend · ${refresh.toInt()} Hz",
+                                color = Color.White.copy(alpha = 0.5f),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
                     if (!pauseMenuVisible) {
                         Button(onClick = ::openPauseMenu, modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)) {
                             Text("Ⅱ  Pause")

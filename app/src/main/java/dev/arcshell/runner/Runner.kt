@@ -37,6 +37,7 @@ class EmbeddedCoreRunner : GameRunner {
                 Intent(context, OriginalXboxGameActivity::class.java)
                     .putExtra(OriginalXboxGameActivity.EXTRA_TITLE, game.title)
                     .putExtra(OriginalXboxGameActivity.EXTRA_PATH, path)
+                    .putExtra(OriginalXboxGameActivity.EXTRA_GAME_ID, game.id)
             } else {
                 Intent(context, EmbeddedGameActivity::class.java)
                     .putExtra(EmbeddedGameActivity.EXTRA_TITLE, game.title)

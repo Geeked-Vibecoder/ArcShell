@@ -61,6 +61,10 @@ private fun ArcShellApp() {
     val scope = rememberCoroutineScope()
     val settings = remember { AppSettings(context) }
     val romRoot by settings.romRoot().collectAsStateWithLifecycle("")
+    val xboxFrameGenerationDefault by settings.xboxFrameGenerationDefault().collectAsStateWithLifecycle(false)
+    val ps2FrameInterpolationDefault by settings.ps2FrameInterpolationDefault().collectAsStateWithLifecycle(false)
+    val xboxFrameGenerationPreset by settings.xboxFrameGenerationPreset().collectAsStateWithLifecycle(2)
+    val xboxFrameGenerationFlowScale by settings.xboxFrameGenerationFlowScale().collectAsStateWithLifecycle(1.0f)
     LaunchedEffect(Unit) {
         // Remove the old metadata-only placeholder from libraries created by earlier builds.
         db.games().remove("demo-homebrew")
@@ -76,9 +80,12 @@ private fun ArcShellApp() {
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            val name = displayName(context, uri)
-            val platform = dev.arcshell.runner.CoreRegistry.detectPlatform(name)
-                ?: if (hasXboxXisoHeader(context, uri)) "Original Xbox" else null
+            val (name, platform) = withContext(Dispatchers.IO) {
+                val display = displayName(context, uri)
+                val detected = dev.arcshell.runner.CoreRegistry.detectPlatform(display)
+                    ?: if (hasXboxXisoHeader(context, uri)) "Original Xbox" else null
+                display to detected
+            }
             val game = GameEntity(localGameId(uri.toString()), name, platform ?: "Other", localPath = uri.toString(), runnerType = "AUTO")
             db.games().put(game)
             if (platform == null) gameToAssign = game else status = "Imported $name · $platform"
@@ -143,7 +150,12 @@ private fun ArcShellApp() {
                     onCatalog = { tab = "Catalog" },
                     onSettings = { tab = "Settings" }
                 )
-                else -> SettingsScreen(feeds, romRoot, feedUrl, { feedUrl = it }, { name, url ->
+                else -> SettingsScreen(feeds, romRoot, feedUrl, xboxFrameGenerationDefault, xboxFrameGenerationPreset, xboxFrameGenerationFlowScale, ps2FrameInterpolationDefault, { enabled ->
+                    scope.launch { settings.setXboxFrameGenerationDefault(enabled); status = if (enabled) "Xbox frame generation enabled as the default" else "Xbox frame generation disabled as the default" }
+                }, { preset -> scope.launch { settings.setXboxFrameGenerationPreset(preset); status = "Xbox frame generation preset saved" } },
+                    { scale -> scope.launch { settings.setXboxFrameGenerationFlowScale(scale); status = "Xbox flow scale saved" } },
+                    { enabled -> scope.launch { settings.setPs2FrameInterpolationDefault(enabled); status = if (enabled) "PS2 frame interpolation enabled as the default" else "PS2 frame interpolation disabled as the default" } },
+                    { feedUrl = it }, { name, url ->
                     scope.launch { runCatching { db.feeds().put(FeedEntity(name = name.ifBlank { "Custom feed" }, url = url)); status = "Feed added" }.onFailure { status = it.message ?: "Could not add feed" } }
                 }, { id -> scope.launch { db.feeds().remove(id); status = "Feed removed" } }, { url ->
                     scope.launch { try { val count = CatalogRepository(db.games(), settings).refresh(url); db.feeds().syncedUrl(url, System.currentTimeMillis()); status = "Synced $count entries" } catch (e: Exception) { status = "Feed error: ${e.message}" } }
@@ -218,8 +230,10 @@ private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -
         GuidePanel("3 · Set up PS2", "Import a BIOS dumped from your own PS2 in Settings → PS2 firmware. Then import your PS2 game image and launch it from Library. ArcShell selects its PS2 core for your device, starts at native 1× resolution, and uses OpenGL ES on ARM64. Speed and compatibility still vary by game and device.", "PS2 settings", onSettings)
         GuidePanel("4 · Prepare Original Xbox", "Open Settings → Original Xbox firmware and import the 512 byte MCPX 1.0 boot ROM and Complex 4627 BIOS dumped from your own console. ArcShell creates its clean starter HDD on first launch. In Library, import an Xbox XISO (.xiso) or compatible Xbox-format (.iso) image; a raw Redump ISO needs conversion to XISO first.", "Xbox settings", onSettings)
         GuidePanel("5 · Play Original Xbox", "Tap Play on the Xbox game. It opens in landscape with Xbox touch controls: left stick moves, right stick looks, A/B/X/Y are the face buttons, and LB/RB/LT/RT are on the left control cluster. Tap Pause at the top to resume or exit to Library. Save from inside the game; xemu does not support ArcShell save states. Xbox is experimental. Halo's first-level 3D interior and tutorial controls have been verified in MuMu, but other games and physical Android devices still need testing.", "Go to Library", onLibrary)
-        GuidePanel("6 · Pause and save", "For cores that support save states, tap Pause or press Android Back, choose one of five slots, then save or load an occupied slot. Existing single-slot saves remain available in slot 1. Xbox uses its in-game saves on the emulated HDD instead of save states.", null, {})
-        GuidePanel("7 · Find homebrew", "Catalog is for legal homebrew and feeds you trust. Add a feed in Settings, then sync it from Catalog. ArcShell does not include commercial game files or console firmware.", "Open Catalog", onCatalog)
+        GuidePanel("6 · Xbox frame generation", "Open Settings → Xbox frame generation to set the default, or toggle it per game from the Xbox pause menu. It synthesizes an optical-flow midpoint. Displays near twice the Xbox core rate can present both midpoint and real frames; a 60 Hz panel gets one midpoint per core frame so frame generation does not halve game cadence. The Performance preset reduces GPU work. Unsupported Vulkan formats fall back to normal frames.", "Frame generation settings", onSettings)
+        GuidePanel("7 · PS2 frame interpolation", "Open Settings → PS2 frame interpolation to enable its experimental GLES midpoint blend. On high-refresh displays it presents the generated blend and the real frame; on 60 Hz it draws one midpoint per core frame to avoid slowing the game. This lightweight blend can show ghosting and is not the Xbox optical-flow algorithm.", "PS2 frame interpolation settings", onSettings)
+        GuidePanel("7 · Pause and save", "For cores that support save states, tap Pause or press Android Back, choose one of five slots, then save or load an occupied slot. Existing single-slot saves remain available in slot 1. Xbox uses its in-game saves on the emulated HDD instead of save states.", null, {})
+        GuidePanel("8 · Find homebrew", "Catalog is for legal homebrew and feeds you trust. Add a feed in Settings, then sync it from Catalog. ArcShell does not include commercial game files or console firmware.", "Open Catalog", onCatalog)
         GuidePanel("If a game will not start", "Check that the file is fully copied and assigned to the right console. For PS2, confirm a valid BIOS is imported. For Xbox, confirm both firmware files are ready in Settings and use an Xbox-format image. Xbox compatibility still varies by game and Android GPU; close and relaunch the title if a scene fails to draw, then report the game and device in the project issue tracker.", null, {})
     }
 }
@@ -292,7 +306,7 @@ private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -
         if (feedUrls.isNotEmpty()) Text("Connected: ${feedUrls.joinToString()}", color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
     }
 }
-@Composable private fun SettingsScreen(feeds: List<FeedEntity>, romRoot: String, feedUrl: String, onUrl: (String) -> Unit, onAdd: (String, String) -> Unit, onRemove: (Long) -> Unit, onRefresh: (String) -> Unit, onRomRoot: (String) -> Unit) {
+@Composable private fun SettingsScreen(feeds: List<FeedEntity>, romRoot: String, feedUrl: String, xboxFrameGenerationDefault: Boolean, xboxFrameGenerationPreset: Int, xboxFrameGenerationFlowScale: Float, ps2FrameInterpolationDefault: Boolean, onFrameGenerationDefault: (Boolean) -> Unit, onFrameGenerationPreset: (Int) -> Unit, onFrameGenerationFlowScale: (Float) -> Unit, onPs2FrameInterpolationDefault: (Boolean) -> Unit, onUrl: (String) -> Unit, onAdd: (String, String) -> Unit, onRemove: (Long) -> Unit, onRefresh: (String) -> Unit, onRomRoot: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var biosStatus by remember { mutableStateOf("") }
@@ -390,6 +404,34 @@ private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -
             Text(xboxMcpXStatus, color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
             Text(xboxBiosStatus, color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 3.dp))
             Text("ArcShell uses its built-in Vulkan display path for xemu. Xbox support is experimental and game compatibility and speed vary by device.", color = Accent, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+        }
+        SettingsPanel("Xbox frame generation", "Experimental optical-flow interpolation for the Original Xbox Vulkan renderer. High-refresh displays can present true 2× output. On 60 Hz, ArcShell displays one generated midpoint per core frame to avoid throttling the game.") {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Enable by default for Xbox games", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                    Text("Performance preset · true 2× on high-refresh displays · off by default", color = Muted, style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = xboxFrameGenerationDefault, onCheckedChange = onFrameGenerationDefault)
+            }
+            Text("Optical-flow quality", color = Color.White, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 10.dp))
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(2 to "Performance", 1 to "Balanced", 0 to "Quality").forEach { (value, label) ->
+                    if (xboxFrameGenerationPreset == value) Button(onClick = { onFrameGenerationPreset(value) }, modifier = Modifier.weight(1f)) { Text(label, style = MaterialTheme.typography.labelSmall) }
+                    else OutlinedButton(onClick = { onFrameGenerationPreset(value) }, modifier = Modifier.weight(1f)) { Text(label, style = MaterialTheme.typography.labelSmall) }
+                }
+            }
+            var flowScale by remember(xboxFrameGenerationFlowScale) { mutableStateOf(xboxFrameGenerationFlowScale) }
+            Text("Motion scale · ${"%.2f".format(flowScale)}×", color = Color.White, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
+            Slider(value = flowScale, onValueChange = { flowScale = it }, onValueChangeFinished = { onFrameGenerationFlowScale(flowScale) }, valueRange = 0.5f..1.5f, steps = 9)
+        }
+        SettingsPanel("PS2 frame interpolation", "Experimental GLES midpoint blend for the PS2 renderer. High-refresh displays get midpoint + real frames; 60 Hz displays get one midpoint per core frame. This is lighter than Xbox optical flow and can show ghosting.") {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Enable by default for PS2 games", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                    Text("Experimental GLES blend · off by default", color = Muted, style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = ps2FrameInterpolationDefault, onCheckedChange = onPs2FrameInterpolationDefault)
+            }
         }
     }
 }

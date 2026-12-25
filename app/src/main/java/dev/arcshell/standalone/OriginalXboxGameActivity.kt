@@ -37,10 +37,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
 import dev.arcshell.runner.CoreRegistry
+import dev.arcshell.data.AppSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.first
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -53,6 +55,7 @@ class OriginalXboxGameActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val title = intent.getStringExtra(EXTRA_TITLE).orEmpty()
         val sourcePath = intent.getStringExtra(EXTRA_PATH).orEmpty()
+        val gameId = intent.getStringExtra(EXTRA_GAME_ID).orEmpty()
         if (sourcePath.isBlank()) { finishWithMessage("Choose an Xbox XISO image first."); return }
         setContent { LoadingScreen("Preparing Xbox game…") }
         lifecycleScope.launch {
@@ -67,18 +70,27 @@ class OriginalXboxGameActivity : ComponentActivity() {
                 finishWithMessage(setup.exceptionOrNull()?.message ?: "Could not prepare the Xbox game image.")
                 return@launch
             }
-            showGame(title, gameFile)
+            val settings = AppSettings(this@OriginalXboxGameActivity)
+            val defaultFrameGeneration = settings.xboxFrameGenerationDefault().first()
+            val frameGeneration = if (gameId.isBlank()) defaultFrameGeneration
+                else settings.xboxFrameGenerationForGame(gameId).first() ?: defaultFrameGeneration
+            val frameGenerationPreset = settings.xboxFrameGenerationPreset().first()
+            val frameGenerationFlowScale = settings.xboxFrameGenerationFlowScale().first()
+            showGame(title, gameFile, gameId, frameGeneration, frameGenerationPreset, frameGenerationFlowScale)
         }
     }
 
-    private fun showGame(title: String, gameFile: File) {
+    private fun showGame(title: String, gameFile: File, gameId: String, initialFrameGeneration: Boolean, frameGenerationPreset: Int, frameGenerationFlowScale: Float) {
         val coreFile = File(applicationInfo.nativeLibraryDir, "libxemu_libretro_android.so")
         val systemDirectory = File(filesDir, "system").absolutePath
         setContent {
             var pauseMenu by remember { mutableStateOf(false) }
             var nativeStatus by remember { mutableStateOf("Starting xemu…") }
+            var frameGeneration by remember { mutableStateOf(initialFrameGeneration) }
             val context = LocalContext.current
-            val view = remember { XboxVulkanSurfaceView(context, coreFile.absolutePath, systemDirectory, gameFile.absolutePath) }
+            val settings = remember { AppSettings(context) }
+            val view = remember { XboxVulkanSurfaceView(context, coreFile.absolutePath, systemDirectory, gameFile.absolutePath,
+                frameGeneration, frameGenerationPreset, frameGenerationFlowScale) }
             SideEffect { xboxView = view }
             LaunchedEffect(view) {
                 while (true) {
@@ -88,16 +100,28 @@ class OriginalXboxGameActivity : ComponentActivity() {
             }
             fun pause() { pauseMenu = true; view.setPaused(true) }
             fun resume() { pauseMenu = false; view.setPaused(false) }
+            fun toggleFrameGeneration() {
+                frameGeneration = !frameGeneration
+                view.setFrameGeneration(frameGeneration)
+                if (gameId.isNotBlank()) lifecycleScope.launch { settings.setXboxFrameGenerationForGame(gameId, frameGeneration) }
+            }
             BackHandler { if (pauseMenu) resume() else pause() }
 
             MaterialTheme {
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
                     AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
                     Text("$title · xemu", color = Color.White.copy(alpha = 0.72f), modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp))
+                    if (!pauseMenu && nativeStatus.startsWith("Xbox system is running")) {
+                        val frameGenerationStatus = nativeStatus.substringAfter(" · ", "")
+                        if (frameGenerationStatus.isNotBlank() && frameGenerationStatus != "Frame generation off") {
+                            Text(frameGenerationStatus, color = Color.White.copy(alpha = 0.78f), style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.align(Alignment.TopStart).padding(start = 10.dp, top = 10.dp))
+                        }
+                    }
                     if (!pauseMenu) {
                         XboxTouchControls(view, Modifier.fillMaxSize())
                         OutlinedButton(onClick = ::pause, modifier = Modifier.align(Alignment.TopEnd).padding(10.dp)) { Text("Ⅱ  Pause") }
-                        if (nativeStatus != "Xbox system is running") {
+                        if (!nativeStatus.startsWith("Xbox system is running")) {
                             Surface(color = Color.Black.copy(alpha = 0.72f), shape = RoundedCornerShape(12.dp), modifier = Modifier.align(Alignment.Center).padding(12.dp)) {
                                 Text(nativeStatus, color = Color.White, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                             }
@@ -107,6 +131,10 @@ class OriginalXboxGameActivity : ComponentActivity() {
                             Column(Modifier.padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Xbox pause menu", color = Color.White, style = MaterialTheme.typography.headlineSmall)
                                 Text("Xbox game saves are stored on the emulated HDD. xemu does not support save states.", color = Color(0xFFB8BFCE))
+                                OutlinedButton(onClick = ::toggleFrameGeneration, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Frame generation: ${if (frameGeneration) "On · 2×" else "Off"}")
+                                }
+                                Text("This setting is saved for this Xbox game. It falls back when the display or Vulkan GPU cannot support it.", color = Color(0xFFB8BFCE), style = MaterialTheme.typography.bodySmall)
                                 Button(onClick = ::resume, modifier = Modifier.fillMaxWidth()) { Text("Resume") }
                                 OutlinedButton(onClick = { view.dispose(); finish() }, modifier = Modifier.fillMaxWidth()) { Text("Exit game") }
                                 Text(nativeStatus, color = Color(0xFFB8BFCE), style = MaterialTheme.typography.bodySmall)
@@ -204,15 +232,16 @@ class OriginalXboxGameActivity : ComponentActivity() {
         finish()
     }
 
-    companion object { const val EXTRA_TITLE = "xboxTitle"; const val EXTRA_PATH = "xboxPath" }
+    companion object { const val EXTRA_TITLE = "xboxTitle"; const val EXTRA_PATH = "xboxPath"; const val EXTRA_GAME_ID = "xboxGameId" }
 }
 
-private class XboxVulkanSurfaceView(context: Context, private val corePath: String, private val systemPath: String, private val gamePath: String) : SurfaceView(context), SurfaceHolder.Callback {
+private class XboxVulkanSurfaceView(context: Context, private val corePath: String, private val systemPath: String, private val gamePath: String, private val initialFrameGeneration: Boolean, private val frameGenerationPreset: Int, private val frameGenerationFlowScale: Float) : SurfaceView(context), SurfaceHolder.Callback {
     @Volatile private var handle = 0L
     @Volatile private var disposed = false
     init { holder.addCallback(this); keepScreenOn = true }
     override fun surfaceCreated(holder: SurfaceHolder) {
-        if (!disposed) handle = XboxVulkanBridge.nativeCreate(holder.surface, corePath, systemPath, gamePath)
+        if (!disposed) handle = XboxVulkanBridge.nativeCreate(holder.surface, corePath, systemPath, gamePath,
+            initialFrameGeneration, display?.refreshRate ?: 60f, frameGenerationPreset, frameGenerationFlowScale)
     }
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         if (handle != 0L) XboxVulkanBridge.nativeResize(handle, width, height)
@@ -220,6 +249,7 @@ private class XboxVulkanSurfaceView(context: Context, private val corePath: Stri
     override fun surfaceDestroyed(holder: SurfaceHolder) { dispose() }
     fun status(): String = if (handle == 0L) "Waiting for Android Vulkan surface…" else XboxVulkanBridge.nativeStatus(handle)
     fun setPaused(paused: Boolean) { if (handle != 0L) XboxVulkanBridge.nativePause(handle, paused) }
+    fun setFrameGeneration(enabled: Boolean) { if (handle != 0L) XboxVulkanBridge.nativeSetFrameGeneration(handle, enabled) }
     fun setButton(id: Int, pressed: Boolean) { if (handle != 0L) XboxVulkanBridge.nativeButton(handle, id, pressed) }
     fun setAxis(index: Int, x: Float, y: Float) { if (handle != 0L) XboxVulkanBridge.nativeAxis(handle, index, x, y) }
     fun dispose() {

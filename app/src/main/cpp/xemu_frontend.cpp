@@ -8,6 +8,7 @@
 #include <dlfcn.h>
 #include <jni.h>
 #include <vulkan/vulkan.h>
+#include "frame_gen/framegen.hpp"
 
 #include <algorithm>
 #include <array>
@@ -52,8 +53,23 @@ void *g_xemuModule = nullptr;
 
 class Engine {
 public:
-    Engine(ANativeWindow *window, std::string corePath, std::string systemPath, std::string gamePath)
-        : window_(window), corePath_(std::move(corePath)), systemPath_(std::move(systemPath)), gamePath_(std::move(gamePath)) {}
+    Engine(ANativeWindow *window, std::string corePath, std::string systemPath, std::string gamePath,
+           bool frameGeneration, float displayRefreshRate, int frameGenerationPreset, float frameGenerationFlowScale)
+        : window_(window), corePath_(std::move(corePath)), systemPath_(std::move(systemPath)), gamePath_(std::move(gamePath)),
+          frameGenerationRequested_(frameGeneration),
+          frameGenerationPreset_(std::clamp(frameGenerationPreset, 0, 2)),
+          frameGenerationFlowScale_(std::clamp(frameGenerationFlowScale, 0.5f, 1.5f)), displayRefreshRate_(displayRefreshRate) {
+        // The present path runs once per emulated frame. Keep small Vulkan submit
+        // lists allocated across frames instead of creating several heap-backed
+        // vectors for every presentation.
+        coreWaitSemaphores_.reserve(16);
+        coreCommandBuffers_.reserve(32);
+        presentWaitSemaphores_.reserve(16);
+        submitCommands_.reserve(33);
+        submitWaits_.reserve(17);
+        submitWaitStages_.reserve(17);
+        submitSignals_.reserve(2);
+    }
 
     ~Engine() {
         stop();
@@ -67,6 +83,7 @@ public:
         if (worker_.joinable()) worker_.join();
     }
     void pause(bool value) { paused_.store(value); }
+    void setFrameGeneration(bool value) { frameGenerationRequested_.store(value); }
     void resize(int width, int height) {
         requestedWidth_.store(std::max(1, width));
         requestedHeight_.store(std::max(1, height));
@@ -84,7 +101,7 @@ public:
     }
     std::string status() {
         std::lock_guard<std::mutex> lock(statusMutex_);
-        return status_;
+        return status_ + (status_.find("running") != std::string::npos ? " · " + frameGenStatus_ : "");
     }
 
     static bool environment(unsigned command, void *data);
@@ -130,7 +147,10 @@ public:
     }
     static void waitSyncIndex(void *handle) {
         auto *self = static_cast<Engine *>(handle);
-        if (self && self->device_ && self->frameFence_) vkWaitForFences(self->device_, 1, &self->frameFence_, VK_TRUE, UINT64_MAX);
+        if (self && self->device_ && self->frameFence_ && self->generatedFrameFence_) {
+            const VkFence fences[] = {self->frameFence_, self->generatedFrameFence_};
+            vkWaitForFences(self->device_, 2, fences, VK_TRUE, UINT64_MAX);
+        }
     }
     static void lockQueue(void *handle) {
         auto *self = static_cast<Engine *>(handle);
@@ -158,6 +178,10 @@ private:
         status_ = value;
         LOGI("%s", value.c_str());
     }
+    void setFrameGenStatus(const std::string &value) {
+        std::lock_guard<std::mutex> lock(statusMutex_);
+        frameGenStatus_ = value;
+    }
     bool loadCore();
     void startAudio();
     void stopAudio();
@@ -166,6 +190,17 @@ private:
     bool initializeVulkan();
     bool createSwapchain();
     bool present(bool hasFrame, unsigned width, unsigned height);
+    bool presentWithFrameGeneration(unsigned width, unsigned height, VkImage source, VkImageLayout sourceLayout,
+                                    VkSemaphore coreSignal, uint32_t imageIndex);
+    bool prepareFrameGeneration(unsigned width, unsigned height, VkFormat sourceFormat);
+    bool createFrameImage(winfg::FrameGen::Img &image, VkExtent2D extent, VkFormat format, VkImageUsageFlags usage);
+    void destroyFrameImage(winfg::FrameGen::Img &image);
+    uint32_t findMemoryType(uint32_t bits, VkMemoryPropertyFlags properties) const;
+    bool recordFrameBlit(VkCommandBuffer command, uint32_t imageIndex, VkImage source, VkImageLayout sourceLayout,
+                         VkExtent2D sourceExtent, VkImageLayout &sourceTrackedLayout);
+    bool finishFrameCommand(VkCommandBuffer command);
+    bool submitAndPresent(VkCommandBuffer command, uint32_t imageIndex, VkSemaphore acquireSemaphore,
+                          VkFence fence, const std::vector<VkSemaphore> &waits, VkSemaphore coreSignal = VK_NULL_HANDLE);
     bool recreateIfNeeded();
     void releaseVulkan();
     void runWorker();
@@ -179,6 +214,9 @@ private:
     std::thread worker_;
     std::atomic<bool> stop_{false};
     std::atomic<bool> paused_{false};
+    std::atomic<bool> frameGenerationRequested_{false};
+    const std::atomic<int> frameGenerationPreset_;
+    const std::atomic<float> frameGenerationFlowScale_;
     std::atomic<int> requestedWidth_{1};
     std::atomic<int> requestedHeight_{1};
     std::atomic<bool> recreatePending_{false};
@@ -189,6 +227,7 @@ private:
     std::atomic<uint64_t> audioWrite_{0};
     std::atomic<uint64_t> audioRead_{0};
     std::atomic<double> frameRate_{60.0};
+    const float displayRefreshRate_;
     std::atomic<unsigned> rotation_{0};
     AAudioStream *audioStream_ = nullptr;
 
@@ -221,14 +260,39 @@ private:
     VkCommandBuffer commandBuffer_ = VK_NULL_HANDLE;
     VkSemaphore acquireSemaphore_ = VK_NULL_HANDLE;
     VkSemaphore presentSemaphore_ = VK_NULL_HANDLE;
+    VkSemaphore secondAcquireSemaphore_ = VK_NULL_HANDLE;
+    VkFence generatedFrameFence_ = VK_NULL_HANDLE;
+    VkCommandBuffer generatedFrameCommandBuffer_ = VK_NULL_HANDLE;
+    std::vector<VkSemaphore> imagePresentSemaphores_;
     VkFence frameFence_ = VK_NULL_HANDLE;
     VkImage coreImage_ = VK_NULL_HANDLE;
     VkImageLayout coreImageLayout_ = VK_IMAGE_LAYOUT_GENERAL;
     VkFormat coreImageFormat_ = VK_FORMAT_R8G8B8A8_UNORM;
     std::vector<VkSemaphore> coreWaitSemaphores_;
     std::vector<VkCommandBuffer> coreCommandBuffers_;
+    std::vector<VkSemaphore> presentWaitSemaphores_;
+    std::vector<VkCommandBuffer> submitCommands_;
+    std::vector<VkSemaphore> submitWaits_;
+    std::vector<VkPipelineStageFlags> submitWaitStages_;
+    std::vector<VkSemaphore> submitSignals_;
+    std::vector<VkSemaphore> generatedWaitSemaphores_;
     VkSemaphore coreSignalSemaphore_ = VK_NULL_HANDLE;
     bool newImage_ = false;
+    winfg::FrameGen frameGen_;
+    winfg::DeviceDispatch frameGenDeviceDispatch_{};
+    winfg::InstanceDispatch frameGenInstanceDispatch_{};
+    winfg::FrameGen::Img frameHistory_[2]{};
+    winfg::FrameGen::Img generatedImage_{};
+    uint32_t frameHistoryIndex_ = 0;
+    bool frameHistoryValid_ = false;
+    bool frameGenInitialized_ = false;
+    int frameGenPresetApplied_ = -1;
+    float frameGenFlowScaleApplied_ = -1.0f;
+    bool frameGenSupported_ = false;
+    VkFormat frameHistoryFormat_ = VK_FORMAT_UNDEFINED;
+    VkExtent2D frameHistoryExtent_{};
+    VkImageLayout generatedImageLayout_ = VK_IMAGE_LAYOUT_UNDEFINED;
+    std::string frameGenStatus_ = "Frame generation off";
     std::atomic<uint32_t> activeSwapIndex_{0};
     std::atomic<bool> frameReady_{false};
     bool coreInitialized_ = false;
@@ -417,9 +481,14 @@ bool Engine::initializeVulkan() {
     const char *requiredExtensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     bool created = false;
     for (const auto candidate : devices) {
+        VkPhysicalDeviceFeatures supportedFeatures{};
+        vkGetPhysicalDeviceFeatures(candidate, &supportedFeatures);
+        VkPhysicalDeviceFeatures requiredFeatures{};
+        requiredFeatures.shaderStorageImageExtendedFormats = supportedFeatures.shaderStorageImageExtendedFormats;
         retro_vulkan_context trial{};
         if (negotiation_->create_device(&trial, instance_, candidate, surface_, vkGetInstanceProcAddr,
-                                        requiredExtensions, 1, nullptr, 0, nullptr)) {
+                                        requiredExtensions, 1, nullptr, 0,
+                                        requiredFeatures.shaderStorageImageExtendedFormats ? &requiredFeatures : nullptr)) {
             context_ = trial;
             gpu_ = trial.gpu;
             device_ = trial.device;
@@ -427,6 +496,7 @@ bool Engine::initializeVulkan() {
             presentQueue_ = trial.presentation_queue ? trial.presentation_queue : trial.queue;
             queueFamily_ = trial.queue_family_index;
             presentFamily_ = trial.presentation_queue_family_index;
+            frameGenSupported_ = requiredFeatures.shaderStorageImageExtendedFormats;
             created = true;
             break;
         }
@@ -486,6 +556,7 @@ bool Engine::initializeVulkan() {
     }
     VkSemaphoreCreateInfo semaphoreInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     if (vkCreateSemaphore(device_, &semaphoreInfo, nullptr, &acquireSemaphore_) != VK_SUCCESS ||
+        vkCreateSemaphore(device_, &semaphoreInfo, nullptr, &secondAcquireSemaphore_) != VK_SUCCESS ||
         vkCreateSemaphore(device_, &semaphoreInfo, nullptr, &presentSemaphore_) != VK_SUCCESS) {
         setStatus("Could not create Xbox Vulkan frame semaphores");
         return false;
@@ -496,6 +567,14 @@ bool Engine::initializeVulkan() {
         setStatus("Could not create the Xbox Vulkan frame fence");
         return false;
     }
+    if (vkCreateFence(device_, &fenceInfo, nullptr, &generatedFrameFence_) != VK_SUCCESS) {
+        setStatus("Could not create the Xbox frame-generation fence");
+        return false;
+    }
+    if (vkAllocateCommandBuffers(device_, &commandInfo, &generatedFrameCommandBuffer_) != VK_SUCCESS) {
+        setStatus("Could not allocate an Xbox frame-generation command buffer");
+        return false;
+    }
 
     VkPhysicalDeviceProperties gpuProperties{};
     vkGetPhysicalDeviceProperties(gpu_, &gpuProperties);
@@ -503,6 +582,21 @@ bool Engine::initializeVulkan() {
          gpuProperties.deviceName, gpuProperties.vendorID, gpuProperties.deviceID,
          VK_VERSION_MAJOR(gpuProperties.apiVersion), VK_VERSION_MINOR(gpuProperties.apiVersion),
          VK_VERSION_PATCH(gpuProperties.apiVersion));
+
+    if (frameGenSupported_) {
+        VkFormatProperties rgba8{}, rgba16f{}, r32f{};
+        vkGetPhysicalDeviceFormatProperties(gpu_, VK_FORMAT_R8G8B8A8_UNORM, &rgba8);
+        vkGetPhysicalDeviceFormatProperties(gpu_, VK_FORMAT_R16G16B16A16_SFLOAT, &rgba16f);
+        vkGetPhysicalDeviceFormatProperties(gpu_, VK_FORMAT_R32_SFLOAT, &r32f);
+        const VkFormatFeatureFlags computeStorage = VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
+        frameGenSupported_ = (rgba8.optimalTilingFeatures & computeStorage) &&
+                             (rgba16f.optimalTilingFeatures & computeStorage) &&
+                             (r32f.optimalTilingFeatures & computeStorage);
+    }
+    if (!frameGenSupported_ && frameGenerationRequested_.load()) {
+        setFrameGenStatus("Frame generation unavailable on this Vulkan GPU; using normal frames");
+        LOGI("Win-FG disabled: required Vulkan storage image formats/features are missing");
+    }
 
     if (!createSwapchain()) return false;
     if (hwRender_.context_reset) hwRender_.context_reset();
@@ -561,6 +655,10 @@ bool Engine::createSwapchain() {
         setStatus("Xbox Vulkan swapchain creation failed (" + std::to_string(result) + ")");
         return false;
     }
+    for (const VkSemaphore semaphore : imagePresentSemaphores_) {
+        if (semaphore) vkDestroySemaphore(device_, semaphore, nullptr);
+    }
+    imagePresentSemaphores_.clear();
     if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
     swapchain_ = next;
     uint32_t actualCount = 0;
@@ -568,6 +666,14 @@ bool Engine::createSwapchain() {
     swapImages_.resize(actualCount);
     vkGetSwapchainImagesKHR(device_, swapchain_, &actualCount, swapImages_.data());
     swapLayouts_.assign(actualCount, VK_IMAGE_LAYOUT_UNDEFINED);
+    imagePresentSemaphores_.resize(actualCount, VK_NULL_HANDLE);
+    VkSemaphoreCreateInfo semaphoreInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    for (auto &semaphore : imagePresentSemaphores_) {
+        if (vkCreateSemaphore(device_, &semaphoreInfo, nullptr, &semaphore) != VK_SUCCESS) {
+            setStatus("Could not create per-image Xbox present semaphores");
+            return false;
+        }
+    }
     requestedWidth_.store(static_cast<int>(swapExtent_.width));
     requestedHeight_.store(static_cast<int>(swapExtent_.height));
     recreatePending_.store(false);
@@ -584,10 +690,397 @@ bool Engine::recreateIfNeeded() {
     return createSwapchain();
 }
 
+uint32_t Engine::findMemoryType(uint32_t bits, VkMemoryPropertyFlags properties) const {
+    VkPhysicalDeviceMemoryProperties memory{};
+    vkGetPhysicalDeviceMemoryProperties(gpu_, &memory);
+    for (uint32_t index = 0; index < memory.memoryTypeCount; ++index) {
+        if ((bits & (1u << index)) && (memory.memoryTypes[index].propertyFlags & properties) == properties) return index;
+    }
+    return UINT32_MAX;
+}
+
+bool Engine::createFrameImage(winfg::FrameGen::Img &image, VkExtent2D extent, VkFormat format, VkImageUsageFlags usage) {
+    VkImageCreateInfo create{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    create.imageType = VK_IMAGE_TYPE_2D;
+    create.format = format;
+    create.extent = {extent.width, extent.height, 1};
+    create.mipLevels = 1;
+    create.arrayLayers = 1;
+    create.samples = VK_SAMPLE_COUNT_1_BIT;
+    create.tiling = VK_IMAGE_TILING_OPTIMAL;
+    create.usage = usage;
+    create.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateImage(device_, &create, nullptr, &image.image) != VK_SUCCESS) return false;
+    VkMemoryRequirements requirements{};
+    vkGetImageMemoryRequirements(device_, image.image, &requirements);
+    const uint32_t memoryType = findMemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (memoryType == UINT32_MAX) { destroyFrameImage(image); return false; }
+    VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    allocation.allocationSize = requirements.size;
+    allocation.memoryTypeIndex = memoryType;
+    if (vkAllocateMemory(device_, &allocation, nullptr, &image.mem) != VK_SUCCESS ||
+        vkBindImageMemory(device_, image.image, image.mem, 0) != VK_SUCCESS) {
+        destroyFrameImage(image);
+        return false;
+    }
+    VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    view.image = image.image;
+    view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    view.format = format;
+    view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    if (vkCreateImageView(device_, &view, nullptr, &image.view) != VK_SUCCESS) {
+        destroyFrameImage(image);
+        return false;
+    }
+    image.extent = extent;
+    image.fmt = format;
+    return true;
+}
+
+void Engine::destroyFrameImage(winfg::FrameGen::Img &image) {
+    if (device_ && image.view) vkDestroyImageView(device_, image.view, nullptr);
+    if (device_ && image.image) vkDestroyImage(device_, image.image, nullptr);
+    if (device_ && image.mem) vkFreeMemory(device_, image.mem, nullptr);
+    image = winfg::FrameGen::Img{};
+}
+
+bool Engine::prepareFrameGeneration(unsigned width, unsigned height, VkFormat sourceFormat) {
+    if (!frameGenerationRequested_.load()) {
+        frameHistoryValid_ = false;
+        setFrameGenStatus("Frame generation off");
+        return false;
+    }
+    if (!frameGenSupported_) {
+        setFrameGenStatus("Frame generation unavailable on this Vulkan GPU; using normal frames");
+        return false;
+    }
+    if (displayRefreshRate_ + 0.5f < static_cast<float>(frameRate_.load()) * 1.8f) {
+        setFrameGenStatus("Win-FG 2× requested on a " + std::to_string(static_cast<int>(std::round(displayRefreshRate_))) +
+                          " Hz display; cadence may drop or slow the game");
+    }
+    if (swapImages_.size() < 3) {
+        frameHistoryValid_ = false;
+        setFrameGenStatus("Frame generation needs at least three Vulkan swapchain images; using normal frames");
+        return false;
+    }
+    VkFormatProperties sourceProperties{};
+    vkGetPhysicalDeviceFormatProperties(gpu_, sourceFormat, &sourceProperties);
+    const VkFormatFeatureFlags sourceNeeded = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    if ((sourceProperties.optimalTilingFeatures & sourceNeeded) != sourceNeeded) {
+        setFrameGenStatus("This Xbox frame format is unsupported by frame generation; using normal frames");
+        frameHistoryValid_ = false;
+        return false;
+    }
+    if (width == 0 || height == 0) return false;
+
+    if (!frameGenInitialized_) {
+#define WFG_LOAD(name) winfg::load(frameGenDeviceDispatch_.name, vkGetDeviceProcAddr, device_, "vk" #name)
+        frameGenInstanceDispatch_.GetPhysicalDeviceMemoryProperties = vkGetPhysicalDeviceMemoryProperties;
+        WFG_LOAD(DestroyDevice); WFG_LOAD(DeviceWaitIdle);
+        WFG_LOAD(CreateImage); WFG_LOAD(DestroyImage); WFG_LOAD(CreateImageView); WFG_LOAD(DestroyImageView);
+        WFG_LOAD(AllocateMemory); WFG_LOAD(FreeMemory); WFG_LOAD(BindImageMemory); WFG_LOAD(GetImageMemoryRequirements);
+        WFG_LOAD(CreateBuffer); WFG_LOAD(DestroyBuffer); WFG_LOAD(GetBufferMemoryRequirements); WFG_LOAD(BindBufferMemory);
+        WFG_LOAD(MapMemory); WFG_LOAD(UnmapMemory); WFG_LOAD(CreateSampler); WFG_LOAD(DestroySampler);
+        WFG_LOAD(CreateShaderModule); WFG_LOAD(DestroyShaderModule); WFG_LOAD(CreateDescriptorSetLayout);
+        WFG_LOAD(DestroyDescriptorSetLayout); WFG_LOAD(CreatePipelineLayout); WFG_LOAD(DestroyPipelineLayout);
+        WFG_LOAD(CreateComputePipelines); WFG_LOAD(DestroyPipeline); WFG_LOAD(CreateDescriptorPool);
+        WFG_LOAD(DestroyDescriptorPool); WFG_LOAD(ResetDescriptorPool); WFG_LOAD(AllocateDescriptorSets);
+        WFG_LOAD(UpdateDescriptorSets); WFG_LOAD(CmdBindPipeline); WFG_LOAD(CmdBindDescriptorSets);
+        WFG_LOAD(CmdDispatch); WFG_LOAD(CmdPipelineBarrier); WFG_LOAD(CmdCopyImage); WFG_LOAD(CmdBlitImage);
+        WFG_LOAD(CmdClearColorImage);
+#undef WFG_LOAD
+        winfg::Config config;
+        config.enabled = true;
+        config.multiplier = 2;
+        config.perfPreset = frameGenerationPreset_.load();
+        config.flowScale = frameGenerationFlowScale_.load();
+        // The performance preset is meant for mobile GPUs: remove the global
+        // motion readback/pre-warp and four TV-L1 cleanup dispatches. The coarse
+        // bidirectional flow and synthesis remain enabled, with visibly lower
+        // motion accuracy but a much smaller compute workload.
+        if (config.perfPreset == 2) {
+            config.model = 3;
+            config.gmMode = 2;
+            config.frMode = 2;
+            config.frIters = 0;
+        }
+        frameGen_.configure(config);
+        if (!frameGen_.init(&frameGenDeviceDispatch_, &frameGenInstanceDispatch_, gpu_, device_, queueFamily_, queue_)) {
+            frameGen_.destroy();
+            setFrameGenStatus("Frame generation could not initialize on this Vulkan driver; using normal frames");
+            return false;
+        }
+        frameGenInitialized_ = true;
+    }
+
+    const VkExtent2D extent{width, height};
+    if (frameHistoryExtent_.width != width || frameHistoryExtent_.height != height || frameHistoryFormat_ != sourceFormat) {
+        destroyFrameImage(frameHistory_[0]);
+        destroyFrameImage(frameHistory_[1]);
+        destroyFrameImage(generatedImage_);
+        frameHistoryValid_ = false;
+        const VkImageUsageFlags historyUsage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (!createFrameImage(frameHistory_[0], extent, sourceFormat, historyUsage) ||
+            !createFrameImage(frameHistory_[1], extent, sourceFormat, historyUsage) ||
+            !createFrameImage(generatedImage_, extent, VK_FORMAT_R8G8B8A8_UNORM,
+                              VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) {
+            destroyFrameImage(frameHistory_[0]);
+            destroyFrameImage(frameHistory_[1]);
+            destroyFrameImage(generatedImage_);
+            setFrameGenStatus("Frame generation image allocation failed; using normal frames");
+            return false;
+        }
+        if (!frameGen_.onResize(extent, sourceFormat, true)) {
+            destroyFrameImage(frameHistory_[0]);
+            destroyFrameImage(frameHistory_[1]);
+            destroyFrameImage(generatedImage_);
+            setFrameGenStatus("Frame generation buffers could not resize; using normal frames");
+            return false;
+        }
+        frameHistoryExtent_ = extent;
+        frameHistoryFormat_ = sourceFormat;
+        generatedImageLayout_ = VK_IMAGE_LAYOUT_UNDEFINED;
+    }
+    if (!frameHistoryValid_) setFrameGenStatus("Win-FG warming up · waiting for two game frames");
+    return true;
+}
+
+bool Engine::presentWithFrameGeneration(unsigned width, unsigned height, VkImage source, VkImageLayout sourceLayout,
+                                        VkSemaphore coreSignal, uint32_t imageIndex) {
+    if (imageIndex >= swapImages_.size() || !prepareFrameGeneration(width, height, coreImageFormat_) || !frameHistoryValid_) return false;
+    // Two presents per xemu frame only fit when the display has roughly twice
+    // the core cadence. On a 60 Hz display xemu normally runs near 60 Hz; queueing
+    // both through FIFO throttles the game to about 30 Hz. Keep the optical-flow
+    // midpoint, but present it once per core frame on low-refresh displays. A
+    // 120 Hz display still gets midpoint + real frame (true 2x presentation).
+    const bool doublePresent = displayRefreshRate_ + 0.5f >= static_cast<float>(frameRate_.load()) * 1.8f;
+    uint32_t realImageIndex = imageIndex;
+    if (doublePresent) {
+        VkResult acquire = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, secondAcquireSemaphore_, VK_NULL_HANDLE, &realImageIndex);
+        if (acquire == VK_ERROR_OUT_OF_DATE_KHR) {
+            recreatePending_.store(true);
+            return false;
+        }
+        if ((acquire != VK_SUCCESS && acquire != VK_SUBOPTIMAL_KHR) || realImageIndex >= swapImages_.size()) return false;
+    }
+
+    if (vkResetCommandBuffer(commandBuffer_, 0) != VK_SUCCESS) { stop_.store(true); frameReady_.store(true); return false; }
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(commandBuffer_, &begin) != VK_SUCCESS) { stop_.store(true); frameReady_.store(true); return false; }
+
+    const uint32_t nextHistoryIndex = frameHistoryIndex_ ^ 1u;
+    auto imageBarrier = [](VkCommandBuffer command, VkImage image, VkImageLayout oldLayout, VkImageLayout newLayout,
+                           VkAccessFlags srcAccess, VkAccessFlags dstAccess, VkPipelineStageFlags srcStage,
+                           VkPipelineStageFlags dstStage) {
+        VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        barrier.srcAccessMask = srcAccess; barrier.dstAccessMask = dstAccess;
+        barrier.oldLayout = oldLayout; barrier.newLayout = newLayout;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = image; barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(command, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+    };
+
+    imageBarrier(commandBuffer_, source, sourceLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                 VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                 VK_PIPELINE_STAGE_TRANSFER_BIT);
+    auto &current = frameHistory_[nextHistoryIndex];
+    imageBarrier(commandBuffer_, current.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkImageCopy capture{};
+    capture.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    capture.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    capture.extent = {width, height, 1};
+    vkCmdCopyImage(commandBuffer_, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   current.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &capture);
+    imageBarrier(commandBuffer_, current.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                 VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    imageBarrier(commandBuffer_, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sourceLayout,
+                 VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+
+    imageBarrier(commandBuffer_, generatedImage_.image, generatedImageLayout_, VK_IMAGE_LAYOUT_GENERAL,
+                 generatedImageLayout_ == VK_IMAGE_LAYOUT_UNDEFINED ? 0 : VK_ACCESS_TRANSFER_READ_BIT,
+                 VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    frameGen_.record(commandBuffer_, frameHistory_[frameHistoryIndex_].view, current.view, generatedImage_.view, 0.5f,
+                     frameHistoryIndex_ % winfg::FrameGen::kGmSlots);
+    imageBarrier(commandBuffer_, generatedImage_.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                 VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                 VK_PIPELINE_STAGE_TRANSFER_BIT);
+
+    auto blitIntoSwap = [&](VkCommandBuffer command, uint32_t targetIndex, VkImage sourceImage,
+                            VkImageLayout sourceImageLayout, VkExtent2D inputExtent) {
+        VkImageMemoryBarrier targetBarrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        targetBarrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        targetBarrier.oldLayout = swapLayouts_[targetIndex];
+        targetBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        targetBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        targetBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        targetBarrier.image = swapImages_[targetIndex];
+        targetBarrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                             0, nullptr, 0, nullptr, 1, &targetBarrier);
+        const VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
+        const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(command, swapImages_[targetIndex], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+        const float sourceAspect = static_cast<float>(inputExtent.width) / static_cast<float>(inputExtent.height);
+        const float targetAspect = static_cast<float>(swapExtent_.width) / static_cast<float>(swapExtent_.height);
+        int32_t dstWidth = static_cast<int32_t>(swapExtent_.width);
+        int32_t dstHeight = static_cast<int32_t>(swapExtent_.height);
+        if (sourceAspect > targetAspect) dstHeight = static_cast<int32_t>(swapExtent_.width / sourceAspect);
+        else dstWidth = static_cast<int32_t>(swapExtent_.height * sourceAspect);
+        const int32_t offsetX = (static_cast<int32_t>(swapExtent_.width) - dstWidth) / 2;
+        const int32_t offsetY = (static_cast<int32_t>(swapExtent_.height) - dstHeight) / 2;
+        VkImageBlit blit{};
+        blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        blit.srcOffsets[1] = {static_cast<int32_t>(inputExtent.width), static_cast<int32_t>(inputExtent.height), 1};
+        blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        blit.dstOffsets[0] = {offsetX, offsetY, 0};
+        blit.dstOffsets[1] = {offsetX + dstWidth, offsetY + dstHeight, 1};
+        vkCmdBlitImage(command, sourceImage, sourceImageLayout, swapImages_[targetIndex],
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+        VkImageMemoryBarrier toPresent{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        toPresent.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        toPresent.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        toPresent.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        toPresent.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toPresent.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toPresent.image = swapImages_[targetIndex];
+        toPresent.subresourceRange = targetBarrier.subresourceRange;
+        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0,
+                             0, nullptr, 0, nullptr, 1, &toPresent);
+        return true;
+    };
+    blitIntoSwap(commandBuffer_, imageIndex, generatedImage_.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, current.extent);
+    if (vkEndCommandBuffer(commandBuffer_) != VK_SUCCESS) { stop_.store(true); frameReady_.store(true); return false; }
+
+    if (doublePresent) {
+        if (vkResetCommandBuffer(generatedFrameCommandBuffer_, 0) != VK_SUCCESS) { stop_.store(true); frameReady_.store(true); return false; }
+        if (vkBeginCommandBuffer(generatedFrameCommandBuffer_, &begin) != VK_SUCCESS) { stop_.store(true); frameReady_.store(true); return false; }
+        auto &real = frameHistory_[nextHistoryIndex];
+        imageBarrier(generatedFrameCommandBuffer_, real.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        blitIntoSwap(generatedFrameCommandBuffer_, realImageIndex, real.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, real.extent);
+        imageBarrier(generatedFrameCommandBuffer_, real.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+                     VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        if (vkEndCommandBuffer(generatedFrameCommandBuffer_) != VK_SUCCESS) { stop_.store(true); frameReady_.store(true); return false; }
+    }
+
+    submitWaits_.clear();
+    submitWaits_.push_back(acquireSemaphore_);
+    for (const VkSemaphore semaphore : presentWaitSemaphores_) {
+        if (semaphore != VK_NULL_HANDLE && std::find(submitWaits_.begin(), submitWaits_.end(), semaphore) == submitWaits_.end()) submitWaits_.push_back(semaphore);
+    }
+    submitWaitStages_.assign(submitWaits_.size(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+    submitSignals_.clear();
+    submitSignals_.push_back(imagePresentSemaphores_[imageIndex]);
+    if (coreSignal && coreSignal != imagePresentSemaphores_[imageIndex]) submitSignals_.push_back(coreSignal);
+    submitCommands_.push_back(commandBuffer_);
+    VkSubmitInfo generatedSubmit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    generatedSubmit.waitSemaphoreCount = static_cast<uint32_t>(submitWaits_.size());
+    generatedSubmit.pWaitSemaphores = submitWaits_.data();
+    generatedSubmit.pWaitDstStageMask = submitWaitStages_.data();
+    generatedSubmit.commandBufferCount = static_cast<uint32_t>(submitCommands_.size());
+    generatedSubmit.pCommandBuffers = submitCommands_.data();
+    generatedSubmit.signalSemaphoreCount = static_cast<uint32_t>(submitSignals_.size());
+    generatedSubmit.pSignalSemaphores = submitSignals_.data();
+    VkPresentInfoKHR generatedPresent{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    generatedPresent.waitSemaphoreCount = 1;
+    generatedPresent.pWaitSemaphores = &imagePresentSemaphores_[imageIndex];
+    generatedPresent.swapchainCount = 1;
+    generatedPresent.pSwapchains = &swapchain_;
+    generatedPresent.pImageIndices = &imageIndex;
+
+    VkPipelineStageFlags realWaitStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    VkSubmitInfo realSubmit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    realSubmit.waitSemaphoreCount = 1;
+    realSubmit.pWaitSemaphores = &secondAcquireSemaphore_;
+    realSubmit.pWaitDstStageMask = &realWaitStage;
+    realSubmit.commandBufferCount = 1;
+    realSubmit.pCommandBuffers = &generatedFrameCommandBuffer_;
+    realSubmit.signalSemaphoreCount = 1;
+    realSubmit.pSignalSemaphores = &imagePresentSemaphores_[realImageIndex];
+    VkPresentInfoKHR realPresent{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    realPresent.waitSemaphoreCount = 1;
+    realPresent.pWaitSemaphores = &imagePresentSemaphores_[realImageIndex];
+    realPresent.swapchainCount = 1;
+    realPresent.pSwapchains = &swapchain_;
+    realPresent.pImageIndices = &realImageIndex;
+
+    VkResult submitResult;
+    VkResult generatedPresentResult = VK_SUCCESS;
+    VkResult realPresentResult = VK_SUCCESS;
+    VkResult realSubmitResult = VK_SUCCESS;
+    {
+        std::lock_guard<std::mutex> lock(queueMutex_);
+        submitResult = vkResetFences(device_, 1, &frameFence_);
+        if (submitResult == VK_SUCCESS && doublePresent) submitResult = vkResetFences(device_, 1, &generatedFrameFence_);
+        if (submitResult == VK_SUCCESS) submitResult = vkQueueSubmit(queue_, 1, &generatedSubmit, frameFence_);
+        if (submitResult == VK_SUCCESS) {
+            generatedPresentResult = vkQueuePresentKHR(presentQueue_, &generatedPresent);
+            if (doublePresent) {
+                realSubmitResult = vkQueueSubmit(queue_, 1, &realSubmit, generatedFrameFence_);
+                if (realSubmitResult == VK_SUCCESS) realPresentResult = vkQueuePresentKHR(presentQueue_, &realPresent);
+            }
+        }
+    }
+    if (submitResult != VK_SUCCESS || realSubmitResult != VK_SUCCESS ||
+        (generatedPresentResult != VK_SUCCESS && generatedPresentResult != VK_SUBOPTIMAL_KHR && generatedPresentResult != VK_ERROR_OUT_OF_DATE_KHR) ||
+        (realPresentResult != VK_SUCCESS && realPresentResult != VK_SUBOPTIMAL_KHR && realPresentResult != VK_ERROR_OUT_OF_DATE_KHR)) {
+        setStatus("Xbox Vulkan frame-generation submit failed; stop and relaunch the game");
+        stop_.store(true);
+        frameReady_.store(true);
+        return false;
+    }
+    swapLayouts_[imageIndex] = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    if (doublePresent) swapLayouts_[realImageIndex] = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    generatedImageLayout_ = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    frameHistoryIndex_ = nextHistoryIndex;
+    frameHistoryValid_ = true;
+    if (generatedPresentResult == VK_ERROR_OUT_OF_DATE_KHR || realPresentResult == VK_ERROR_OUT_OF_DATE_KHR ||
+        generatedPresentResult == VK_SUBOPTIMAL_KHR || realPresentResult == VK_SUBOPTIMAL_KHR) recreatePending_.store(true);
+    frameReady_.store(true);
+    if (doublePresent) setFrameGenStatus("Win-FG 2× · performance preset");
+    else setFrameGenStatus("Win-FG midpoint mode · one present/frame at " +
+                           std::to_string(static_cast<int>(std::round(displayRefreshRate_))) + " Hz to avoid throttling");
+    return true;
+}
+
 bool Engine::present(bool hasFrame, unsigned width, unsigned height) {
     if (!swapchain_ || swapImages_.empty()) return false;
     uint32_t imageIndex = activeSwapIndex_.load();
     if (imageIndex >= swapImages_.size()) return false;
+    VkImage source = VK_NULL_HANDLE;
+    VkImageLayout sourceLayout = VK_IMAGE_LAYOUT_GENERAL;
+    VkSemaphore coreSignal = VK_NULL_HANDLE;
+    {
+        std::lock_guard<std::mutex> lock(frameMutex_);
+        if (hasFrame && newImage_) {
+            source = coreImage_;
+            sourceLayout = coreImageLayout_;
+        } else if (!hasFrame) {
+            source = coreImage_;
+            sourceLayout = coreImageLayout_;
+        }
+        presentWaitSemaphores_.clear();
+        presentWaitSemaphores_.swap(coreWaitSemaphores_);
+        submitCommands_.clear();
+        submitCommands_.swap(coreCommandBuffers_);
+        coreSignal = coreSignalSemaphore_;
+        coreWaitSemaphores_.clear();
+        coreCommandBuffers_.clear();
+        coreSignalSemaphore_ = VK_NULL_HANDLE;
+        newImage_ = false;
+    }
+    const bool frameGenPrepared = source != VK_NULL_HANDLE && hasFrame && prepareFrameGeneration(width, height, coreImageFormat_);
+    if (frameGenPrepared && frameHistoryValid_) {
+        if (presentWithFrameGeneration(width, height, source, sourceLayout, coreSignal, imageIndex)) return true;
+        if (stop_.load()) return true;
+    }
+
     VkResult result = vkResetCommandBuffer(commandBuffer_, 0);
     if (result != VK_SUCCESS) return false;
     VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -615,28 +1108,6 @@ bool Engine::present(bool hasFrame, unsigned width, unsigned height) {
     range.layerCount = 1;
     vkCmdClearColorImage(commandBuffer_, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
 
-    VkImage source = VK_NULL_HANDLE;
-    VkImageLayout sourceLayout = VK_IMAGE_LAYOUT_GENERAL;
-    std::vector<VkSemaphore> waitSemaphores;
-    std::vector<VkCommandBuffer> commands;
-    VkSemaphore coreSignal = VK_NULL_HANDLE;
-    {
-        std::lock_guard<std::mutex> lock(frameMutex_);
-        if (hasFrame && newImage_) {
-            source = coreImage_;
-            sourceLayout = coreImageLayout_;
-        } else if (!hasFrame) {
-            source = coreImage_;
-            sourceLayout = coreImageLayout_;
-        }
-        waitSemaphores = coreWaitSemaphores_;
-        commands = coreCommandBuffers_;
-        coreSignal = coreSignalSemaphore_;
-        coreWaitSemaphores_.clear();
-        coreCommandBuffers_.clear();
-        coreSignalSemaphore_ = VK_NULL_HANDLE;
-        newImage_ = false;
-    }
     if (source != VK_NULL_HANDLE && width > 0 && height > 0) {
         VkImageMemoryBarrier sourceToTransfer{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         sourceToTransfer.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
@@ -671,6 +1142,41 @@ bool Engine::present(bool hasFrame, unsigned width, unsigned height) {
         vkCmdBlitImage(commandBuffer_, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                        target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
 
+        if (frameGenPrepared && hasFrame) {
+            const uint32_t nextHistoryIndex = frameHistoryIndex_ ^ 1u;
+            auto &history = frameHistory_[nextHistoryIndex];
+            VkImageMemoryBarrier historyToTransfer{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            historyToTransfer.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            historyToTransfer.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            historyToTransfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            historyToTransfer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            historyToTransfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            historyToTransfer.image = history.image;
+            historyToTransfer.subresourceRange = sourceToTransfer.subresourceRange;
+            vkCmdPipelineBarrier(commandBuffer_, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                                 0, nullptr, 0, nullptr, 1, &historyToTransfer);
+            VkImageCopy historyCopy{};
+            historyCopy.srcSubresource = blit.srcSubresource;
+            historyCopy.dstSubresource = blit.srcSubresource;
+            historyCopy.extent = {width, height, 1};
+            vkCmdCopyImage(commandBuffer_, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           history.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &historyCopy);
+            VkImageMemoryBarrier historyToSample{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            historyToSample.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            historyToSample.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            historyToSample.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            historyToSample.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            historyToSample.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            historyToSample.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            historyToSample.image = history.image;
+            historyToSample.subresourceRange = historyToTransfer.subresourceRange;
+            vkCmdPipelineBarrier(commandBuffer_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                                 0, nullptr, 0, nullptr, 1, &historyToSample);
+            frameHistoryIndex_ = nextHistoryIndex;
+            frameHistoryValid_ = true;
+            setFrameGenStatus("Win-FG warming up · waiting for two game frames");
+        }
+
         VkImageMemoryBarrier sourceBack{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         sourceBack.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
         sourceBack.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
@@ -696,28 +1202,28 @@ bool Engine::present(bool hasFrame, unsigned width, unsigned height) {
                          0, nullptr, 0, nullptr, 1, &targetToPresent);
     if (vkEndCommandBuffer(commandBuffer_) != VK_SUCCESS) return false;
 
-    std::vector<VkCommandBuffer> submitCommands;
-    submitCommands.reserve(commands.size() + 1);
-    submitCommands.insert(submitCommands.end(), commands.begin(), commands.end());
-    submitCommands.push_back(commandBuffer_);
-    std::vector<VkSemaphore> waits{acquireSemaphore_};
-    for (const VkSemaphore semaphore : waitSemaphores) {
-        if (semaphore != VK_NULL_HANDLE && std::find(waits.begin(), waits.end(), semaphore) == waits.end()) waits.push_back(semaphore);
+    submitCommands_.push_back(commandBuffer_);
+    submitWaits_.clear();
+    submitWaits_.push_back(acquireSemaphore_);
+    for (const VkSemaphore semaphore : presentWaitSemaphores_) {
+        if (semaphore != VK_NULL_HANDLE && std::find(submitWaits_.begin(), submitWaits_.end(), semaphore) == submitWaits_.end()) submitWaits_.push_back(semaphore);
     }
-    std::vector<VkPipelineStageFlags> waitStages(waits.size(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
-    std::vector<VkSemaphore> signals{presentSemaphore_};
-    if (coreSignal && coreSignal != presentSemaphore_) signals.push_back(coreSignal);
+    submitWaitStages_.assign(submitWaits_.size(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+    submitSignals_.clear();
+    const VkSemaphore presentSemaphore = imagePresentSemaphores_[imageIndex];
+    submitSignals_.push_back(presentSemaphore);
+    if (coreSignal && coreSignal != presentSemaphore) submitSignals_.push_back(coreSignal);
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submit.waitSemaphoreCount = static_cast<uint32_t>(waits.size());
-    submit.pWaitSemaphores = waits.data();
-    submit.pWaitDstStageMask = waitStages.data();
-    submit.commandBufferCount = static_cast<uint32_t>(submitCommands.size());
-    submit.pCommandBuffers = submitCommands.data();
-    submit.signalSemaphoreCount = static_cast<uint32_t>(signals.size());
-    submit.pSignalSemaphores = signals.data();
+    submit.waitSemaphoreCount = static_cast<uint32_t>(submitWaits_.size());
+    submit.pWaitSemaphores = submitWaits_.data();
+    submit.pWaitDstStageMask = submitWaitStages_.data();
+    submit.commandBufferCount = static_cast<uint32_t>(submitCommands_.size());
+    submit.pCommandBuffers = submitCommands_.data();
+    submit.signalSemaphoreCount = static_cast<uint32_t>(submitSignals_.size());
+    submit.pSignalSemaphores = submitSignals_.data();
     VkPresentInfoKHR presentInfo{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     presentInfo.waitSemaphoreCount = 1;
-    presentInfo.pWaitSemaphores = &presentSemaphore_;
+    presentInfo.pWaitSemaphores = &presentSemaphore;
     presentInfo.swapchainCount = 1;
     presentInfo.pSwapchains = &swapchain_;
     presentInfo.pImageIndices = &imageIndex;
@@ -743,18 +1249,33 @@ void Engine::releaseVulkan() {
     contextReady_ = false;
     if (device_) {
         vkDeviceWaitIdle(device_);
+        destroyFrameImage(frameHistory_[0]);
+        destroyFrameImage(frameHistory_[1]);
+        destroyFrameImage(generatedImage_);
+        if (frameGenInitialized_) frameGen_.destroy();
+        frameGenInitialized_ = false;
+        frameHistoryValid_ = false;
+        for (const VkSemaphore semaphore : imagePresentSemaphores_) {
+            if (semaphore) vkDestroySemaphore(device_, semaphore, nullptr);
+        }
+        imagePresentSemaphores_.clear();
+        if (generatedFrameFence_) vkDestroyFence(device_, generatedFrameFence_, nullptr);
         if (frameFence_) vkDestroyFence(device_, frameFence_, nullptr);
         if (presentSemaphore_) vkDestroySemaphore(device_, presentSemaphore_, nullptr);
+        if (secondAcquireSemaphore_) vkDestroySemaphore(device_, secondAcquireSemaphore_, nullptr);
         if (acquireSemaphore_) vkDestroySemaphore(device_, acquireSemaphore_, nullptr);
         if (commandPool_) vkDestroyCommandPool(device_, commandPool_, nullptr);
         if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
         vkDestroyDevice(device_, nullptr);
     }
     frameFence_ = VK_NULL_HANDLE;
+    generatedFrameFence_ = VK_NULL_HANDLE;
     presentSemaphore_ = VK_NULL_HANDLE;
+    secondAcquireSemaphore_ = VK_NULL_HANDLE;
     acquireSemaphore_ = VK_NULL_HANDLE;
     commandPool_ = VK_NULL_HANDLE;
     commandBuffer_ = VK_NULL_HANDLE;
+    generatedFrameCommandBuffer_ = VK_NULL_HANDLE;
     swapchain_ = VK_NULL_HANDLE;
     device_ = VK_NULL_HANDLE;
     if (surface_ && instance_) vkDestroySurfaceKHR(instance_, surface_, nullptr);
@@ -810,7 +1331,8 @@ void Engine::runWorker() {
             nextFrame = std::chrono::steady_clock::now();
             continue;
         }
-        if (vkWaitForFences(device_, 1, &frameFence_, VK_TRUE, UINT64_MAX) != VK_SUCCESS) break;
+        const VkFence frameFences[] = {frameFence_, generatedFrameFence_};
+        if (vkWaitForFences(device_, 2, frameFences, VK_TRUE, UINT64_MAX) != VK_SUCCESS) break;
         uint32_t imageIndex = 0;
         VkResult acquire = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, acquireSemaphore_, VK_NULL_HANDLE, &imageIndex);
         if (acquire == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -1019,18 +1541,26 @@ void Engine::log(enum retro_log_level level, const char *format, ...) {
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_dev_arcshell_standalone_XboxVulkanBridge_nativeCreate(JNIEnv *env, jclass, jobject surface,
-                                                           jstring corePath, jstring systemPath, jstring gamePath) {
+                                                           jstring corePath, jstring systemPath, jstring gamePath,
+                                                           jboolean frameGeneration, jfloat displayRefreshRate,
+                                                           jint frameGenerationPreset, jfloat frameGenerationFlowScale) {
     ANativeWindow *window = ANativeWindow_fromSurface(env, surface);
     if (!window) return 0;
     const char *coreChars = env->GetStringUTFChars(corePath, nullptr);
     const char *systemChars = env->GetStringUTFChars(systemPath, nullptr);
     const char *gameChars = env->GetStringUTFChars(gamePath, nullptr);
-    auto *engine = new Engine(window, coreChars ? coreChars : "", systemChars ? systemChars : "", gameChars ? gameChars : "");
+    auto *engine = new Engine(window, coreChars ? coreChars : "", systemChars ? systemChars : "", gameChars ? gameChars : "",
+                              frameGeneration == JNI_TRUE, displayRefreshRate, frameGenerationPreset, frameGenerationFlowScale);
     if (coreChars) env->ReleaseStringUTFChars(corePath, coreChars);
     if (systemChars) env->ReleaseStringUTFChars(systemPath, systemChars);
     if (gameChars) env->ReleaseStringUTFChars(gamePath, gameChars);
     engine->start();
     return reinterpret_cast<jlong>(engine);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_arcshell_standalone_XboxVulkanBridge_nativeSetFrameGeneration(JNIEnv *, jclass, jlong handle, jboolean enabled) {
+    if (auto *engine = reinterpret_cast<Engine *>(handle)) engine->setFrameGeneration(enabled == JNI_TRUE);
 }
 
 extern "C" JNIEXPORT void JNICALL

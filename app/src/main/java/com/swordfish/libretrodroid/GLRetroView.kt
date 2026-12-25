@@ -72,6 +72,9 @@ class GLRetroView(
     }
 
     private val openGLESVersion: Int
+    private val frameInterpolation = GlesFrameInterpolation()
+    @Volatile private var frameInterpolationEnabled = false
+    @Volatile private var frameInterpolationRefreshRate = 60f
 
     private var isGameLoaded = false
     private var isEmulationReady = false
@@ -215,6 +218,11 @@ class GLRetroView(
         return rumbleEventsSubject
     }
 
+    fun setFrameInterpolation(enabled: Boolean, refreshRate: Float) {
+        frameInterpolationRefreshRate = refreshRate.coerceAtLeast(30f)
+        frameInterpolationEnabled = enabled
+    }
+
     fun getControllers(): Array<Array<Controller>> {
         return LibretroDroid.getControllers()
     }
@@ -348,9 +356,14 @@ class GLRetroView(
         override fun onDrawFrame(gl: GL10) = catchExceptions {
             if (isEmulationReady) {
                 LibretroDroid.step(this@GLRetroView)
-                lifecycle?.coroutineScope?.launch {
-                    retroGLEventsSubject.emit(GLRetroEvents.FrameRendered)
+                if (frameInterpolationEnabled) {
+                    frameInterpolation.draw(width, height, frameInterpolationRefreshRate)
+                } else {
+                    frameInterpolation.resetHistory()
                 }
+                // This is the render hot path. Emit without dispatching one coroutine
+                // to the main thread for every emulated frame.
+                retroGLEventsSubject.tryEmit(GLRetroEvents.FrameRendered)
             }
         }
 
@@ -362,6 +375,7 @@ class GLRetroView(
 
         override fun onSurfaceCreated(gl: GL10, config: EGLConfig) = catchExceptions {
             Thread.currentThread().priority = Thread.MAX_PRIORITY
+            if (frameInterpolationEnabled) frameInterpolation.onSurfaceCreated()
             initializeCore()
             lifecycle?.coroutineScope?.launch {
                 retroGLEventsSubject.emit(GLRetroEvents.SurfaceCreated)

@@ -50,6 +50,28 @@ class AppSettings(context: Context) {
     private val store = context.settingsStore
     fun romRoot(): Flow<String> = store.data.map { it[stringPreferencesKey("rom_root")] ?: "" }
     suspend fun setRomRoot(path: String) { store.edit { it[stringPreferencesKey("rom_root")] = path } }
+    fun xboxFrameGenerationDefault(): Flow<Boolean> = store.data.map { it[booleanPreferencesKey("xbox_frame_generation_default")] ?: false }
+    suspend fun setXboxFrameGenerationDefault(enabled: Boolean) {
+        store.edit { it[booleanPreferencesKey("xbox_frame_generation_default")] = enabled }
+    }
+    fun ps2FrameInterpolationDefault(): Flow<Boolean> = store.data.map { it[booleanPreferencesKey("ps2_frame_interpolation_default")] ?: false }
+    suspend fun setPs2FrameInterpolationDefault(enabled: Boolean) {
+        store.edit { it[booleanPreferencesKey("ps2_frame_interpolation_default")] = enabled }
+    }
+    fun xboxFrameGenerationPreset(): Flow<Int> = store.data.map { (it[intPreferencesKey("xbox_frame_generation_preset")] ?: 2).coerceIn(0, 2) }
+    suspend fun setXboxFrameGenerationPreset(preset: Int) {
+        store.edit { it[intPreferencesKey("xbox_frame_generation_preset")] = preset.coerceIn(0, 2) }
+    }
+    fun xboxFrameGenerationFlowScale(): Flow<Float> = store.data.map { (it[floatPreferencesKey("xbox_frame_generation_flow_scale")] ?: 1.0f).coerceIn(0.5f, 1.5f) }
+    suspend fun setXboxFrameGenerationFlowScale(scale: Float) {
+        store.edit { it[floatPreferencesKey("xbox_frame_generation_flow_scale")] = scale.coerceIn(0.5f, 1.5f) }
+    }
+    fun xboxFrameGenerationForGame(gameId: String): Flow<Boolean?> = store.data.map {
+        it[booleanPreferencesKey("xbox_frame_generation_game_$gameId")]
+    }
+    suspend fun setXboxFrameGenerationForGame(gameId: String, enabled: Boolean) {
+        store.edit { it[booleanPreferencesKey("xbox_frame_generation_game_$gameId")] = enabled }
+    }
     suspend fun setDefaultRunner(platform: String, runner: String) { store.edit { it[stringPreferencesKey("runner_$platform")] = runner } }
     fun runner(platform: String): Flow<String> = store.data.map { it[stringPreferencesKey("runner_$platform")] ?: "AUTO" }
 }

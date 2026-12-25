@@ -16,6 +16,7 @@ Bundled ARM64 core libraries are present for NES, SNES, Game Boy and Game Boy Co
 - ARM64 phones use the `arm64-v8a` release APK. MuMu and other x86_64 emulators use the `x86_64` APK.
 - PlayStation 2 requires OpenGL ES 3.1 or newer on x86_64 and OpenGL ES 3.2 or newer on ARM64. ArcShell selects the core for the device architecture.
 - ARM64 PS2 starts at native 1× resolution. Performance still depends on the game, cooling, and device; no physical Snapdragon 8 Gen 3 benchmark has been recorded for this build.
+- Xbox frame generation requires a Vulkan GPU with the needed storage-image formats. A display near twice the game's frame rate is needed for true 2× presentation. On a 60 Hz display, ArcShell presents one generated midpoint per core frame to avoid FIFO throttling; this does not double the displayed refresh rate. It is off by default.
 
 ## Getting started
 
@@ -32,6 +33,14 @@ Bundled ARM64 core libraries are present for NES, SNES, Game Boy and Game Boy Co
 3. Tap **Play**. Xbox opens in landscape with touch sticks, D-pad, face buttons, and shoulder/trigger controls. Use the in-game save system; xemu does not support ArcShell save states.
 
 MuMu verification on Halo reached the first-level tutorial, rendered the 3D scene, and responded to touch input during a 3 minute 30 second play check. Xbox remains experimental; this verifies only Halo's opening segment on MuMu, not the full campaign, all Xbox games, or native ARM64 phone performance.
+
+### Experimental Xbox frame generation
+
+ArcShell includes a built-in Win-FG optical-flow midpoint path for the Original Xbox Vulkan renderer. Enable the global default in **Settings → Xbox frame generation**, or toggle it for one title in the Xbox pause menu. A display near twice the core cadence gets the generated midpoint and real frame. On a 60 Hz display, the path presents one midpoint per core frame so it does not make a 60 fps core wait for two FIFO refreshes. Performance, Balanced, and Quality flow presets plus a motion scale are configurable in Settings; Performance is the default preset when enabled and skips the extra global-motion and flow-cleanup passes to reduce GPU work.
+
+The renderer checks Vulkan formats and swapchain image count before enabling interpolation. Unsupported configurations keep normal rendering and show the reason on screen. MuMu's 60 Hz guest uses the single-midpoint path; it cannot show 120 distinct refreshes.
+
+PS2 has a separate opt-in **Settings → PS2 frame interpolation** feature on its OpenGL ES path. It captures consecutive rendered frames and blends a midpoint. High-refresh displays can present the blend and the real frame; 60 Hz displays present one midpoint per core frame. This is a lightweight blend and can show ghosting; it does not use Xbox's optical-flow engine. Both features are off by default. Unsupported GL/Vulkan configurations continue with normal rendering.
 
 Save states can be large and may depend on the game and core version. Keep ordinary game saves as well.
 
@@ -65,7 +74,7 @@ Open the in-app **Guide** for usage help. The detailed development walkthrough r
 
 Install the APK that matches your Android device:
 
-- [Android phones and tablets (ARM64)](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.3-arm64-v8a.apk)
-- [MuMu and other x86_64 emulators](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.3-x86_64.apk)
+- [Android phones and tablets (ARM64)](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.5-arm64-v8a.apk)
+- [MuMu and other x86_64 emulators](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.5-x86_64.apk)
 
-Both release APKs are signed. Android 11 or newer is required. ArcShell 1.3 removes Runner defaults from Settings and includes the Original Xbox rendering and teardown fixes. It can update an existing ArcShell install in place when the matching ABI APK is installed.
+Both release APKs are signed. Android 11 or newer is required. ArcShell 1.5 adds a lower-latency 60 Hz Xbox midpoint path and experimental PS2 GLES frame interpolation. It can update an existing ArcShell install in place when the matching ABI APK is installed.

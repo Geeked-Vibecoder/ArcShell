@@ -3,6 +3,8 @@ package dev.arcshell.catalog
 import com.google.gson.Gson
 import dev.arcshell.data.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
@@ -12,7 +14,7 @@ data class CatalogGame(val id: String = "", val title: String = "", val platform
 
 class CatalogRepository(private val dao: GameDao, private val settings: AppSettings? = null) {
     private val client = OkHttpClient.Builder().callTimeout(45, TimeUnit.SECONDS).build()
-    suspend fun refresh(url: String): Int {
+    suspend fun refresh(url: String): Int = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(url).build()
         val body = client.newCall(request).execute().use { response ->
             check(response.isSuccessful) { "Feed returned HTTP ${response.code}" }
@@ -26,7 +28,7 @@ class CatalogRepository(private val dao: GameDao, private val settings: AppSetti
                 old?.runnerType?.takeIf { it != "AUTO" } ?: settings?.runner(if (remote.platform == "GameCube" || remote.platform == "Wii") "GameCube / Wii" else remote.platform)?.first() ?: "AUTO", old?.lastPlayed ?: 0L, old?.totalPlaySeconds ?: 0L)
         }
         dao.putAll(games)
-        return games.size
+        games.size
     }
 }
 
