@@ -21,7 +21,8 @@ object CoreRegistry {
         EmbeddedCore("ARMSX2 Core (ARM64)", "libarmsx2_libretro_android.so", setOf("ps2-armsx2")),
         EmbeddedCore("PCEE2 Core (experimental)", "libpcee2_libretro_android.so", setOf("ps2-pcee2")),
         EmbeddedCore("Play! Core (experimental)", "libplay_libretro_android.so", setOf("ps2-play")),
-        EmbeddedCore("Vita3K Core", "libvita3k_libretro_android.so", setOf("ps vita", "playstation vita", "vita"))
+        EmbeddedCore("Vita3K Core", "libvita3k_libretro_android.so", setOf("ps vita", "playstation vita", "vita")),
+        EmbeddedCore("xemu · Original Xbox (experimental)", "libxemu_libretro_android.so", setOf("original xbox", "xbox", "xbox classic"))
     )
     fun coreFor(platform: String, preferArm64Ps2: Boolean = false): EmbeddedCore? {
         val normalized = platform.trim().lowercase()
@@ -37,6 +38,8 @@ object CoreRegistry {
 
     fun detectPlatform(fileName: String, pathHint: String = ""): String? {
         val extension = fileName.substringAfterLast('.', "").lowercase()
+        val hint = "$pathHint/$fileName"
+        fun has(pattern: String) = Regex(pattern, RegexOption.IGNORE_CASE).containsMatchIn(hint)
         val byExtension = when (extension) {
             "nes", "unf", "unif" -> "NES"
             "sfc", "smc" -> "SNES"
@@ -58,9 +61,8 @@ object CoreRegistry {
 
         // Disc formats such as ISO and BIN are shared by several consoles. Use both the
         // filename and its parent-folder trail so a tree like ROMs/PS2/Game.iso is automatic.
-        val hint = "$pathHint/$fileName"
-        fun has(pattern: String) = Regex(pattern, RegexOption.IGNORE_CASE).containsMatchIn(hint)
         return when {
+            (extension == "iso" || extension == "xiso") && has("(?:^|[^a-z0-9])(?:original[ _-]*xbox|xbox(?:[ _-]*classic)?)(?:$|[^a-z0-9])") -> "Original Xbox"
             has("(?:^|[^a-z0-9])(?:ps2|playstation[ _-]*2)(?:$|[^a-z0-9])") -> "PS2"
             has("(?:^|[^a-z0-9])(?:ps3|playstation[ _-]*3)(?:$|[^a-z0-9])") -> "PS3"
             has("(?:^|[^a-z0-9])(?:ps vita|vita|playstation[ _-]*vita)(?:$|[^a-z0-9])") -> "PS Vita"
@@ -84,6 +86,6 @@ object CoreRegistry {
         "nes", "unf", "unif", "sfc", "smc", "gb", "gbc", "gba", "md", "gen", "smd",
         "cue", "chd", "pbp", "bin", "img", "iso", "cso", "zso", "gdi", "cdi", "nds",
         "n64", "z64", "v64", "3ds", "cci", "cia", "xci", "nsp", "wbfs", "wud", "wad",
-        "rvz", "gcz", "elf", "pkg", "vpk", "exe", "msi"
+        "rvz", "gcz", "elf", "pkg", "vpk", "xiso", "exe", "msi"
     )
 }

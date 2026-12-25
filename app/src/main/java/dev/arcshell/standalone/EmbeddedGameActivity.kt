@@ -87,18 +87,26 @@ class EmbeddedGameActivity : ComponentActivity() {
                 return
             }
         }
-        val stagePs2File = path.startsWith("content:") && platform.equals("PS2", ignoreCase = true)
-        val needsPreparation = stagePs2File || core.libraryName.contains("armsx2")
+        val stageLargeDiscFile = path.startsWith("content:") &&
+            (platform.equals("PS2", ignoreCase = true) || platform.equals("Original Xbox", ignoreCase = true))
+        val needsPreparation = stageLargeDiscFile || core.libraryName.contains("armsx2") || core.libraryName.contains("xemu")
         if (needsPreparation) {
-            setContent { MaterialTheme { Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) { Text("Preparing PS2 game…", color = Color.White) } } }
+            val preparingLabel = if (platform.equals("Original Xbox", ignoreCase = true)) "Preparing Xbox files…" else "Preparing PS2 game…"
+            setContent { MaterialTheme { Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) { Text(preparingLabel, color = Color.White) } } }
             lifecycleScope.launch {
-                val readyPath = if (stagePs2File) {
+                val readyPath = if (stageLargeDiscFile) {
                     runCatching { withContext(Dispatchers.IO) { stageGameFile(Uri.parse(path), title) } }.getOrNull()?.absolutePath
                 } else path
-                if (readyPath.isNullOrBlank()) { toastAndClose("Could not prepare the PS2 ISO. Check free storage and file access."); return@launch }
+                if (readyPath.isNullOrBlank()) { toastAndClose("Could not prepare the disc image. Check free storage and file access."); return@launch }
                 if (core.libraryName.contains("armsx2")) {
                     val resourcesReady = runCatching { withContext(Dispatchers.IO) { installArmsx2Resources() } }.isSuccess
                     if (!resourcesReady) { toastAndClose("Could not prepare the built-in ARMSX2 resources."); return@launch }
+                }
+                if (core.libraryName.contains("xemu")) {
+                    val resourcesReady = runCatching { withContext(Dispatchers.IO) { installXboxResources() } }.isSuccess
+                    if (!resourcesReady) { toastAndClose("Could not prepare the Xbox hard disk image."); return@launch }
+                    toastAndClose("Original Xbox needs ArcShell's Vulkan display bridge, which is not wired into this build yet.")
+                    return@launch
                 }
                 startCore(title, platform, readyPath, core)
             }
@@ -130,8 +138,25 @@ class EmbeddedGameActivity : ComponentActivity() {
         marker.writeText(resourceVersion)
     }
 
+    private fun installXboxResources() {
+        val root = File(filesDir, "system/xemu").apply { mkdirs() }
+        val target = File(root, "xbox_hdd.qcow2")
+        if (target.isFile && target.length() == 1_638_400L) return
+
+        val temporary = File(root, "xbox_hdd.qcow2.partial")
+        assets.open("xbox-resources/xbox_hdd.qcow2").use { input ->
+            FileOutputStream(temporary).use { output -> input.copyTo(output, 128 * 1024) }
+        }
+        check(temporary.length() == 1_638_400L) { "Xbox HDD image has an unexpected size" }
+        if (!temporary.renameTo(target)) {
+            temporary.copyTo(target, overwrite = true)
+            temporary.delete()
+        }
+    }
+
     private fun stageGameFile(uri: Uri, title: String): File {
-        val dir = File(getExternalFilesDir(null) ?: filesDir, "roms/PS2").apply { mkdirs() }
+        val platformFolder = if (intent.getStringExtra(EXTRA_PLATFORM).equals("Original Xbox", ignoreCase = true)) "Original Xbox" else "PS2"
+        val dir = File(getExternalFilesDir(null) ?: filesDir, "roms/$platformFolder").apply { mkdirs() }
         // A previous launch may already have staged the image even if its original SAF grant was
         // later revoked (or the source file was moved). Reuse that complete copy before querying
         // the source URI again.

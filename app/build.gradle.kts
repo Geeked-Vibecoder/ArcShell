@@ -15,12 +15,16 @@ val releaseSigningProperties = Properties().apply {
 android {
     namespace = "dev.arcshell"
     compileSdk = 35
+    ndkVersion = "26.1.10909125"
     defaultConfig {
         applicationId = "dev.arcshell"
         minSdk = 30
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
+        externalNativeBuild {
+            cmake { arguments += listOf("-DANDROID_STL=c++_shared") }
+        }
     }
     signingConfigs {
         create("release") {
@@ -56,6 +60,12 @@ android {
     packaging {
         jniLibs.useLegacyPackaging = true
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+    }
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 }
 

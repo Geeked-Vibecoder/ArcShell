@@ -78,6 +78,7 @@ private fun ArcShellApp() {
             runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             val name = displayName(context, uri)
             val platform = dev.arcshell.runner.CoreRegistry.detectPlatform(name)
+                ?: if (hasXboxXisoHeader(context, uri)) "Original Xbox" else null
             val game = GameEntity(localGameId(uri.toString()), name, platform ?: "Other", localPath = uri.toString(), runnerType = "AUTO")
             db.games().put(game)
             if (platform == null) gameToAssign = game else status = "Imported $name · $platform"
@@ -146,7 +147,7 @@ private fun ArcShellApp() {
                     scope.launch { runCatching { db.feeds().put(FeedEntity(name = name.ifBlank { "Custom feed" }, url = url)); status = "Feed added" }.onFailure { status = it.message ?: "Could not add feed" } }
                 }, { id -> scope.launch { db.feeds().remove(id); status = "Feed removed" } }, { url ->
                     scope.launch { try { val count = CatalogRepository(db.games(), settings).refresh(url); db.feeds().syncedUrl(url, System.currentTimeMillis()); status = "Synced $count entries" } catch (e: Exception) { status = "Feed error: ${e.message}" } }
-                }, { path -> scope.launch { settings.setRomRoot(path); status = "ROM folder preference saved" } }, { platform, runner -> scope.launch { settings.setDefaultRunner(platform, runner); status = "$platform default runner set to $runner" } })
+                }, { path -> scope.launch { settings.setRomRoot(path); status = "ROM folder preference saved" } })
             }
             }
             Text(status, color = Muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 8.dp, bottom = if (landscape) 14.dp else 2.dp))
@@ -166,7 +167,7 @@ private fun ArcShellApp() {
                 Text("ArcShell could not identify ${pending.title}. Choose the system this file belongs to.${if (pendingAssignments.isNotEmpty()) " ${pendingAssignments.size} more waiting." else ""}", color = Muted)
                 dev.arcshell.runner.CoreRegistry.platformChoices.forEach { platform ->
                     TextButton(onClick = {
-                        val translation = platform in listOf("PS3", "Nintendo Switch", "Original Xbox", "Windows PC")
+                        val translation = platform in listOf("PS3", "Nintendo Switch", "Windows PC")
                         val updated = pending.copy(platform = platform, runnerType = if (translation) "TRANSLATION_LAYER" else "AUTO")
                         scope.launch { db.games().put(updated) }
                         status = "Assigned ${pending.title} · $platform"
@@ -215,9 +216,11 @@ private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -
         GuidePanel("1 · Add a game", "In Library, tap Import file for one game or Scan folder to search that folder and all nested folders. ArcShell detects consoles from file types and folder names; it asks you only when a disc image is ambiguous.", "Open Library", onLibrary)
         GuidePanel("2 · Start playing", "Tap Play on an imported game. The app uses its bundled core for supported systems. Touch controls include a D-pad, two analog sticks, face buttons, and shoulder buttons. Compatible Bluetooth or USB controllers can also send input.", "Go to Library", onLibrary)
         GuidePanel("3 · Set up PS2", "Import a BIOS dumped from your own PS2 in Settings → PS2 firmware. Then import your PS2 game image and launch it from Library. ArcShell selects its PS2 core for your device, starts at native 1× resolution, and uses OpenGL ES on ARM64. Speed and compatibility still vary by game and device.", "PS2 settings", onSettings)
-        GuidePanel("4 · Pause and save", "While a game is open, tap Pause or press Android Back. Choose one of five save slots, save to that slot, or select any occupied slot and load it. Existing single-slot saves remain available in slot 1. Save states can be large and are tied to the game and core version.", null, {})
-        GuidePanel("5 · Find homebrew", "Catalog is for legal homebrew and feeds you trust. Add a feed in Settings, then sync it from Catalog. ArcShell does not include commercial game files or console firmware.", "Open Catalog", onCatalog)
-        GuidePanel("If a game will not start", "Check that the file is fully copied and assigned to the right console. For PS2, confirm a valid BIOS is imported. If it still fails, note the game, device, and any message shown by ArcShell.", null, {})
+        GuidePanel("4 · Prepare Original Xbox", "Open Settings → Original Xbox firmware and import the 512 byte MCPX 1.0 boot ROM and Complex 4627 BIOS dumped from your own console. ArcShell creates its clean starter HDD on first launch. In Library, import an Xbox XISO (.xiso) or compatible Xbox-format (.iso) image; a raw Redump ISO needs conversion to XISO first.", "Xbox settings", onSettings)
+        GuidePanel("5 · Play Original Xbox", "Tap Play on the Xbox game. It opens in landscape with Xbox touch controls: left stick moves, right stick looks, A/B/X/Y are the face buttons, and LB/RB/LT/RT are on the left control cluster. Tap Pause at the top to resume or exit to Library. Save from inside the game; xemu does not support ArcShell save states. Xbox is experimental. Halo's first-level 3D interior and tutorial controls have been verified in MuMu, but other games and physical Android devices still need testing.", "Go to Library", onLibrary)
+        GuidePanel("6 · Pause and save", "For cores that support save states, tap Pause or press Android Back, choose one of five slots, then save or load an occupied slot. Existing single-slot saves remain available in slot 1. Xbox uses its in-game saves on the emulated HDD instead of save states.", null, {})
+        GuidePanel("7 · Find homebrew", "Catalog is for legal homebrew and feeds you trust. Add a feed in Settings, then sync it from Catalog. ArcShell does not include commercial game files or console firmware.", "Open Catalog", onCatalog)
+        GuidePanel("If a game will not start", "Check that the file is fully copied and assigned to the right console. For PS2, confirm a valid BIOS is imported. For Xbox, confirm both firmware files are ready in Settings and use an Xbox-format image. Xbox compatibility still varies by game and Android GPU; close and relaunch the title if a scene fails to draw, then report the game and device in the project issue tracker.", null, {})
     }
 }
 
@@ -289,11 +292,12 @@ private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -
         if (feedUrls.isNotEmpty()) Text("Connected: ${feedUrls.joinToString()}", color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
     }
 }
-@Composable private fun SettingsScreen(feeds: List<FeedEntity>, romRoot: String, feedUrl: String, onUrl: (String) -> Unit, onAdd: (String, String) -> Unit, onRemove: (Long) -> Unit, onRefresh: (String) -> Unit, onRomRoot: (String) -> Unit, onRunner: (String, String) -> Unit) {
+@Composable private fun SettingsScreen(feeds: List<FeedEntity>, romRoot: String, feedUrl: String, onUrl: (String) -> Unit, onAdd: (String, String) -> Unit, onRemove: (Long) -> Unit, onRefresh: (String) -> Unit, onRomRoot: (String) -> Unit) {
     val context = LocalContext.current
-    val settings = remember { AppSettings(context) }
     val scope = rememberCoroutineScope()
     var biosStatus by remember { mutableStateOf("") }
+    var xboxMcpXStatus by remember { mutableStateOf(xboxFirmwareStatus(context, "mcpx_1.0.bin", 512L)) }
+    var xboxBiosStatus by remember { mutableStateOf(readXboxBiosStatus(context)) }
     val ps2BiosPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
@@ -308,6 +312,54 @@ private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -
                     ?: error("Could not read the selected BIOS file")
                 biosStatus = "Imported ${target.name} · ${target.length()} bytes"
             }.onFailure { biosStatus = "BIOS import failed: ${it.message}" }
+        }
+    }
+    val xboxMcpXPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            runCatching {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: error("Could not read the selected MCPX file")
+                require(bytes.size == 512) { "MCPX boot ROM must be exactly 512 bytes" }
+                val md5 = MessageDigest.getInstance("MD5").digest(bytes).joinToString("") { "%02x".format(it) }
+                require(md5.equals("d49c52a4102f6df7bcf8d0617ac475ed", ignoreCase = true)) { "This 512 byte file does not match the expected Xbox MCPX 1.0 dump" }
+                val folder = File(context.filesDir, "system/xemu").apply { mkdirs() }
+                File(folder, "mcpx_1.0.bin").writeBytes(bytes)
+                xboxMcpXStatus = "MCPX 1.0 ready · verified 512 bytes"
+            }.onFailure { xboxMcpXStatus = "MCPX import failed: ${it.message}" }
+        }
+    }
+    val xboxBiosPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            runCatching {
+                val folder = File(context.filesDir, "system/xemu").apply { mkdirs() }
+                val target = File(folder, "Complex_4627v1.03.bin")
+                val displayName = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }.orEmpty()
+                val byteCount = if (displayName.endsWith(".zip", ignoreCase = true)) {
+                    var copied = -1L
+                    context.contentResolver.openInputStream(uri)?.use { raw ->
+                        java.util.zip.ZipInputStream(raw).use { zip ->
+                            while (true) {
+                                val entry = zip.nextEntry ?: break
+                                if (entry.name.substringAfterLast('/').equals("Complex_4627v1.03.bin", ignoreCase = true)) {
+                                    copied = target.outputStream().use { output -> zip.copyTo(output, 64 * 1024).toLong() }
+                                    break
+                                }
+                            }
+                        }
+                    } ?: error("Could not read the selected BIOS archive")
+                    copied
+                } else {
+                    context.contentResolver.openInputStream(uri)?.use { input -> target.outputStream().use { output -> input.copyTo(output, 128 * 1024) } }
+                        ?: error("Could not read the selected Xbox BIOS")
+                    target.length()
+                }
+                require(byteCount == 1_048_576L || byteCount == 262_144L) { "Expected a 1 MB or 256 KB Complex Xbox BIOS; choose the BIOS file or its ZIP archive" }
+                xboxBiosStatus = "Complex 4627 ready · ${byteCount / 1024} KB"
+            }.onFailure { xboxBiosStatus = "Xbox BIOS import failed: ${it.message}" }
         }
     }
     var name by remember { mutableStateOf("") }; var folder by remember(romRoot) { mutableStateOf(romRoot) }
@@ -330,16 +382,14 @@ private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -
             Button(onClick = { ps2BiosPicker.launch(arrayOf("*/*")) }) { Icon(Icons.Default.FolderOpen, null); Text(" Import PS2 BIOS") }
             if (biosStatus.isNotBlank()) Text(biosStatus, color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
         }
-        SettingsPanel("Runner defaults", "Automatic routing runs bundled cores inside ArcShell. Choose a bundled core or keep automatic routing.") {
-            val platforms = listOf("NES" to "QuickNES", "SNES" to "Snes9x", "Game Boy" to "Gambatte", "Game Boy Advance" to "mGBA", "Genesis" to "Genesis Plus GX", "PS1" to "PCSX-ReARMed", "Nintendo DS" to "melonDS", "Nintendo 64" to "Mupen64Plus", "Dreamcast" to "Flycast", "PSP" to "PPSSPP Core", "GameCube / Wii" to "Dolphin Core", "Nintendo 3DS" to "Citra Core", "PS2" to "PCSX2 Core", "PS Vita" to "Vita3K Core", "PS3" to "Experimental translation")
-            platforms.forEach { (platform, recommended) ->
-                val selected by remember(platform) { settings.runner(platform) }.collectAsStateWithLifecycle(if (platform == "PS3") "TRANSLATION_LAYER" else "AUTO")
-                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("$platform  ·  $recommended", color = if (platform == "PS3") Accent else Color.White, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { val next = when(selected) { "AUTO" -> "EMBEDDED_CORE"; "EMBEDDED_CORE" -> "TRANSLATION_LAYER"; else -> "AUTO" }; onRunner(platform, next) }) { Text(selected, style = MaterialTheme.typography.labelSmall) }
-                }
+        SettingsPanel("Original Xbox firmware", "Import the MCPX 1.0 boot ROM and Complex 4627 BIOS dumped from your own Xbox. A ZIP containing Complex_4627v1.03.bin is accepted.") {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { xboxMcpXPicker.launch(arrayOf("*/*")) }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.FolderOpen, null); Text(" MCPX boot ROM") }
+                Button(onClick = { xboxBiosPicker.launch(arrayOf("*/*")) }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.FolderOpen, null); Text(" Complex BIOS") }
             }
-            Text("PS3 stays in the standalone translation-layer configuration for future high-end runtime integration.", color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+            Text(xboxMcpXStatus, color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+            Text(xboxBiosStatus, color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 3.dp))
+            Text("ArcShell uses its built-in Vulkan display path for xemu. Xbox support is experimental and game compatibility and speed vary by device.", color = Accent, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
         }
     }
 }
@@ -349,6 +399,24 @@ private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -
 }
 @Composable private fun EmptyPanel(title: String, body: String) { Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp)) { Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) { Icon(Icons.Default.SportsEsports, null, tint = Accent, modifier = Modifier.size(42.dp)); Text(title, color = Color.White, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 10.dp)); Text(body, color = Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 5.dp)) } } }
 private fun formatSize(bytes: Long): String = when { bytes <= 0 -> "size unknown"; bytes < 1_000_000 -> "${bytes / 1000} KB"; else -> "${bytes / 1_000_000} MB" }
+
+private fun xboxFirmwareStatus(context: android.content.Context, filename: String, expectedSize: Long): String {
+    val file = File(context.filesDir, "system/xemu/$filename")
+    if (!file.isFile) return "$filename · not imported"
+    if (file.length() != expectedSize) return "$filename · wrong size (${file.length()} bytes)"
+    val md5 = MessageDigest.getInstance("MD5").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
+    return if (md5.equals("d49c52a4102f6df7bcf8d0617ac475ed", ignoreCase = true)) "MCPX 1.0 ready · verified 512 bytes" else "MCPX file exists · checksum does not match"
+}
+
+private fun readXboxBiosStatus(context: android.content.Context): String {
+    val file = File(context.filesDir, "system/xemu/Complex_4627v1.03.bin")
+    if (!file.isFile) return "Complex_4627v1.03.bin · not imported"
+    return when (file.length()) {
+        1_048_576L -> "Complex 4627 ready · 1024 KB"
+        262_144L -> "Complex 4627 ready · 256 KB"
+        else -> "Complex BIOS file exists · unexpected size (${file.length()} bytes)"
+    }
+}
 
 private data class RomFolderScan(
     val detected: List<GameEntity>,
@@ -379,6 +447,7 @@ private fun scanRomFolder(context: android.content.Context, treeUri: android.net
             } else if (child.isFile) {
                 filesSeen++
                 val platform = dev.arcshell.runner.CoreRegistry.detectPlatform(name, childPath)
+                    ?: if (hasXboxXisoHeader(context, child.uri)) "Original Xbox" else null
                 if (platform != null || dev.arcshell.runner.CoreRegistry.isPotentialGameFile(name)) {
                     val path = child.uri.toString()
                     val game = GameEntity(
@@ -406,6 +475,27 @@ private fun displayName(context: android.content.Context, uri: android.net.Uri):
 }.getOrNull()?.takeIf { it.isNotBlank() }
     ?: uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')
     ?: "Imported game"
+
+private fun hasXboxXisoHeader(context: android.content.Context, uri: android.net.Uri): Boolean = runCatching {
+    context.contentResolver.openInputStream(uri)?.use { input ->
+        var remaining = 65_536L
+        while (remaining > 0L) {
+            val skipped = input.skip(remaining)
+            if (skipped <= 0L) {
+                if (input.read() < 0) return@use false
+                remaining--
+            } else remaining -= skipped
+        }
+        val header = ByteArray(20)
+        var filled = 0
+        while (filled < header.size) {
+            val count = input.read(header, filled, header.size - filled)
+            if (count < 0) break
+            filled += count
+        }
+        filled == header.size && String(header, Charsets.US_ASCII).startsWith("MICROSOFT*XBOX*MEDIA")
+    } ?: false
+}.getOrDefault(false)
 
 private fun localGameId(uri: String): String {
     val digest = MessageDigest.getInstance("SHA-256").digest(uri.toByteArray())

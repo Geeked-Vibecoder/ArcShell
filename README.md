@@ -8,7 +8,7 @@ ArcShell is a standalone Android frontend for game files supplied by the user. I
 
 Bundled ARM64 core libraries are present for NES, SNES, Game Boy and Game Boy Color, Game Boy Advance, Sega Genesis, PlayStation 1, Nintendo DS, Nintendo 64, Dreamcast, PSP, GameCube and Wii, Nintendo 3DS, PlayStation 2, and PlayStation Vita. ARM64 PS2 games route to the standalone ARMSX2 libretro core with an OpenGL ES renderer; x86_64 uses the bundled PCSX2 core. The x86_64 emulator build contains a smaller core set. Compatibility varies by core, game, firmware, and device.
 
-**More consoles are planned.** PlayStation 3, Nintendo Switch, Original Xbox, and Windows PC appear in the platform picker as future targets, but do not have working Android runtimes in this version. Their game files do not run yet. Adding a platform entry does not mean its games are currently supported.
+**More consoles are planned.** Original Xbox has an experimental xemu runtime on ARM64 and x86_64. Halo's opening level was verified rendering and responding to touch controls in MuMu for a 3 minute 30 second play check. This does not verify the full campaign, all Xbox games, or native ARM64 performance. PlayStation 3, Nintendo Switch, and Windows PC remain future targets without working runtimes in this version.
 
 ## Android requirements
 
@@ -24,6 +24,14 @@ Bundled ARM64 core libraries are present for NES, SNES, Game Boy and Game Boy Co
 3. For PS2, open **Settings → PS2 firmware** and import a BIOS dumped from your own console. ArcShell copies it into its app-private PS2 BIOS directory. The BIOS is not included in this repository or APK. On ARM64, ArcShell installs the matching ARMSX2 resource files automatically and starts at native 1× resolution.
 4. Return to **Library** and press **Play**. Use the four-way D-pad, dual analog sticks, face and shoulder buttons, or a compatible connected controller.
 5. Open **Guide** in the launcher for the in-app walkthrough. While playing, Pause or Android Back opens Resume, Save State, Load State, and Exit.
+
+## Original Xbox (experimental)
+
+1. In **Settings → Original Xbox firmware**, import the 512-byte MCPX 1.0 boot ROM and a Complex/debug BIOS dumped from your own console. ArcShell creates its clean starter HDD when Xbox first launches.
+2. Import an Xbox `.xiso` or Xbox-format `.iso` in Library. Raw Redump ISOs need conversion to XISO first.
+3. Tap **Play**. Xbox opens in landscape with touch sticks, D-pad, face buttons, and shoulder/trigger controls. Use the in-game save system; xemu does not support ArcShell save states.
+
+MuMu verification on Halo reached the first-level tutorial, rendered the 3D scene, and responded to touch input during a 3 minute 30 second play check. Xbox remains experimental; this verifies only Halo's opening segment on MuMu, not the full campaign, all Xbox games, or native ARM64 phone performance.
 
 Save states can be large and may depend on the game and core version. Keep ordinary game saves as well.
 
@@ -57,7 +65,7 @@ Open the in-app **Guide** for usage help. The detailed development walkthrough r
 
 Install the APK that matches your Android device:
 
-- [Android phones and tablets (ARM64)](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.2-arm64-v8a.apk)
-- [MuMu and other x86_64 emulators](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.2-x86_64.apk)
+- [Android phones and tablets (ARM64)](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.3-arm64-v8a.apk)
+- [MuMu and other x86_64 emulators](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.3-x86_64.apk)
 
-Both release APKs are signed. Android 11 or newer is required. The 1.2 release adds five save-state slots per game and can update the existing ArcShell 1.1 install in place when the matching ABI APK is installed.
+Both release APKs are signed. Android 11 or newer is required. ArcShell 1.3 removes Runner defaults from Settings and includes the Original Xbox rendering and teardown fixes. It can update an existing ArcShell install in place when the matching ABI APK is installed.

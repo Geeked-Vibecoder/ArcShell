@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import dev.arcshell.data.GameEntity
 import dev.arcshell.standalone.EmbeddedGameActivity
+import dev.arcshell.standalone.OriginalXboxGameActivity
 import java.io.File
 
 const val EMBEDDED = "EMBEDDED_CORE"
@@ -22,7 +23,8 @@ sealed class RunnerResult {
 }
 
 class EmbeddedCoreRunner : GameRunner {
-    override fun canRun(game: GameEntity) = game.runnerType != TRANSLATION && CoreRegistry.coreFor(game.platform) != null
+    override fun canRun(game: GameEntity) =
+        (game.runnerType != TRANSLATION || game.platform.equals("Original Xbox", true)) && CoreRegistry.coreFor(game.platform) != null
     override fun launch(context: Context, game: GameEntity): RunnerResult {
         val core = CoreRegistry.coreFor(game.platform) ?: return RunnerResult.Failed("ArcShell has no embedded core for ${game.platform} yet.")
         val path = game.localPath
@@ -31,11 +33,17 @@ class EmbeddedCoreRunner : GameRunner {
         val coreFile = File(context.applicationInfo.nativeLibraryDir, core.libraryName)
         if (!coreFile.isFile) return RunnerResult.Failed("The bundled ${core.displayName} core is missing for this device architecture.")
         return try {
-            context.startActivity(Intent(context, EmbeddedGameActivity::class.java)
-                .putExtra(EmbeddedGameActivity.EXTRA_TITLE, game.title)
-                .putExtra(EmbeddedGameActivity.EXTRA_PLATFORM, game.platform)
-                .putExtra(EmbeddedGameActivity.EXTRA_PATH, path)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            val intent = if (core.libraryName.contains("xemu")) {
+                Intent(context, OriginalXboxGameActivity::class.java)
+                    .putExtra(OriginalXboxGameActivity.EXTRA_TITLE, game.title)
+                    .putExtra(OriginalXboxGameActivity.EXTRA_PATH, path)
+            } else {
+                Intent(context, EmbeddedGameActivity::class.java)
+                    .putExtra(EmbeddedGameActivity.EXTRA_TITLE, game.title)
+                    .putExtra(EmbeddedGameActivity.EXTRA_PLATFORM, game.platform)
+                    .putExtra(EmbeddedGameActivity.EXTRA_PATH, path)
+            }
+            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             RunnerResult.Launched
         } catch (e: Exception) { RunnerResult.Failed(e.message ?: "Could not start the embedded game core") }
     }
@@ -46,9 +54,9 @@ class TranslationLayerRunner : GameRunner {
         renderer = "Vulkan", driver = "Turnip when available",
         experimental = game.platform.equals("PS3", true) || game.platform.equals("Windows PC", true)
     )
-    override fun canRun(game: GameEntity) = game.runnerType == TRANSLATION ||
+    override fun canRun(game: GameEntity) = (game.runnerType == TRANSLATION && !game.platform.equals("Original Xbox", true)) ||
         game.platform.equals("PS3", true) || game.platform.equals("Windows PC", true) ||
-        game.platform.equals("Nintendo Switch", true) || game.platform.equals("Original Xbox", true)
+        game.platform.equals("Nintendo Switch", true)
     override fun launch(context: Context, game: GameEntity) = RunnerResult.Failed(
         "${game.platform} is included in ArcShell's standalone translation-layer configuration, but its Android runtime is not integrated yet."
     )
