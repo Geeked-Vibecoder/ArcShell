@@ -54,9 +54,17 @@ class AppSettings(context: Context) {
     suspend fun setXboxFrameGenerationDefault(enabled: Boolean) {
         store.edit { it[booleanPreferencesKey("xbox_frame_generation_default")] = enabled }
     }
+    fun xboxForceDoublePresentDefault(): Flow<Boolean> = store.data.map { it[booleanPreferencesKey("xbox_force_double_present_default")] ?: false }
+    suspend fun setXboxForceDoublePresentDefault(enabled: Boolean) {
+        store.edit { it[booleanPreferencesKey("xbox_force_double_present_default")] = enabled }
+    }
     fun ps2FrameInterpolationDefault(): Flow<Boolean> = store.data.map { it[booleanPreferencesKey("ps2_frame_interpolation_default")] ?: false }
     suspend fun setPs2FrameInterpolationDefault(enabled: Boolean) {
         store.edit { it[booleanPreferencesKey("ps2_frame_interpolation_default")] = enabled }
+    }
+    fun ps2ForceDoublePresentDefault(): Flow<Boolean> = store.data.map { it[booleanPreferencesKey("ps2_force_double_present_default")] ?: false }
+    suspend fun setPs2ForceDoublePresentDefault(enabled: Boolean) {
+        store.edit { it[booleanPreferencesKey("ps2_force_double_present_default")] = enabled }
     }
     fun xboxFrameGenerationPreset(): Flow<Int> = store.data.map { (it[intPreferencesKey("xbox_frame_generation_preset")] ?: 2).coerceIn(0, 2) }
     suspend fun setXboxFrameGenerationPreset(preset: Int) {

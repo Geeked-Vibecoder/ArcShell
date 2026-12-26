@@ -75,6 +75,9 @@ class GLRetroView(
     private val frameInterpolation = GlesFrameInterpolation()
     @Volatile private var frameInterpolationEnabled = false
     @Volatile private var frameInterpolationRefreshRate = 60f
+    @Volatile private var frameInterpolationForceDoublePresent = false
+    @Volatile private var frameInterpolationSourceRate = 60f
+    @Volatile private var lastInterpolationFrameNs = 0L
 
     private var isGameLoaded = false
     private var isEmulationReady = false
@@ -137,7 +140,11 @@ class GLRetroView(
     }
 
     fun sendKeyEvent(action: Int, keyCode: Int, port: Int = 0) {
-        queueEvent { LibretroDroid.onKeyEvent(port, action, keyCode) }
+        // All callers (the touch overlay, Activity key handlers, and hardware
+        // controller path) supply Android key codes. Normalize them here so
+        // every input route gets the same Android-to-RetroPad face layout.
+        val retroKeyCode = GamepadsManager.getGamepadKeyEvent(keyCode)
+        queueEvent { LibretroDroid.onKeyEvent(port, action, retroKeyCode) }
     }
 
     fun sendMotionEvent(source: Int, xAxis: Float, yAxis: Float, port: Int = 0) {
@@ -218,8 +225,11 @@ class GLRetroView(
         return rumbleEventsSubject
     }
 
-    fun setFrameInterpolation(enabled: Boolean, refreshRate: Float) {
+    fun setFrameInterpolation(enabled: Boolean, refreshRate: Float, forceDoublePresent: Boolean = false) {
         frameInterpolationRefreshRate = refreshRate.coerceAtLeast(30f)
+        frameInterpolationForceDoublePresent = forceDoublePresent
+        frameInterpolationSourceRate = frameInterpolationRefreshRate
+        lastInterpolationFrameNs = 0L
         frameInterpolationEnabled = enabled
     }
 
@@ -283,22 +293,20 @@ class GLRetroView(
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        val mappedKey = GamepadsManager.getGamepadKeyEvent(keyCode)
         val port = (event?.device?.controllerNumber ?: 0) - 1
 
         if (event != null && port >= 0 && keyCode in GamepadsManager.GAMEPAD_KEYS) {
-            sendKeyEvent(KeyEvent.ACTION_DOWN, mappedKey, port)
+            sendKeyEvent(KeyEvent.ACTION_DOWN, keyCode, port)
             return true
         }
         return super.onKeyDown(keyCode, event)
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
-        val mappedKey = GamepadsManager.getGamepadKeyEvent(keyCode)
         val port = (event?.device?.controllerNumber ?: 0) - 1
 
         if (event != null && port >= 0 && keyCode in GamepadsManager.GAMEPAD_KEYS) {
-            sendKeyEvent(KeyEvent.ACTION_UP, mappedKey, port)
+            sendKeyEvent(KeyEvent.ACTION_UP, keyCode, port)
             return true
         }
         return super.onKeyUp(keyCode, event)
@@ -355,9 +363,21 @@ class GLRetroView(
     inner class Renderer : GLSurfaceView.Renderer {
         override fun onDrawFrame(gl: GL10) = catchExceptions {
             if (isEmulationReady) {
+                val frameStartNs = System.nanoTime()
+                if (lastInterpolationFrameNs != 0L) {
+                    val intervalSeconds = (frameStartNs - lastInterpolationFrameNs) / 1_000_000_000f
+                    if (intervalSeconds > 0.001f && intervalSeconds < 0.25f) {
+                        val sampleRate = (1f / intervalSeconds).coerceIn(10f, 120f)
+                        frameInterpolationSourceRate = frameInterpolationSourceRate * 0.85f + sampleRate * 0.15f
+                    } else if (intervalSeconds >= 0.25f) {
+                        frameInterpolationSourceRate = frameInterpolationRefreshRate
+                    }
+                }
+                lastInterpolationFrameNs = frameStartNs
                 LibretroDroid.step(this@GLRetroView)
                 if (frameInterpolationEnabled) {
-                    frameInterpolation.draw(width, height, frameInterpolationRefreshRate)
+                    frameInterpolation.draw(width, height, frameInterpolationRefreshRate, frameInterpolationSourceRate,
+                        frameInterpolationForceDoublePresent)
                 } else {
                     frameInterpolation.resetHistory()
                 }

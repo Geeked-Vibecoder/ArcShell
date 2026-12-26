@@ -49,6 +49,41 @@ import java.security.MessageDigest
 
 class OriginalXboxGameActivity : ComponentActivity() {
     private var xboxView: XboxVulkanSurfaceView? = null
+    private var normalPreferredDisplayModeId: Int? = null
+
+    private fun fastestSupportedRefreshRate(): Float {
+        val display = windowManager.defaultDisplay
+        val currentMode = display.mode
+        return display.supportedModes
+            .asSequence()
+            .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
+            .maxOfOrNull { it.refreshRate } ?: currentMode.refreshRate
+    }
+
+    /** Prefer the fastest mode at the display's current resolution while Xbox FG is active. */
+    private fun setFrameGenerationDisplayMode(enabled: Boolean) {
+        val display = windowManager.defaultDisplay
+        if (normalPreferredDisplayModeId == null) {
+            normalPreferredDisplayModeId = window.attributes.preferredDisplayModeId
+        }
+        val normalModeId = normalPreferredDisplayModeId ?: 0
+        val currentMode = display.mode
+        val fastestCompatibleMode = display.supportedModes
+            .asSequence()
+            .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
+            .maxByOrNull { it.refreshRate }
+        val requestedModeId = if (enabled && fastestCompatibleMode != null &&
+            fastestCompatibleMode.refreshRate > currentMode.refreshRate + 0.5f) {
+            fastestCompatibleMode.modeId
+        } else {
+            normalModeId
+        }
+        val attributes = window.attributes
+        if (attributes.preferredDisplayModeId != requestedModeId) {
+            attributes.preferredDisplayModeId = requestedModeId
+            window.attributes = attributes
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,21 +111,29 @@ class OriginalXboxGameActivity : ComponentActivity() {
                 else settings.xboxFrameGenerationForGame(gameId).first() ?: defaultFrameGeneration
             val frameGenerationPreset = settings.xboxFrameGenerationPreset().first()
             val frameGenerationFlowScale = settings.xboxFrameGenerationFlowScale().first()
-            showGame(title, gameFile, gameId, frameGeneration, frameGenerationPreset, frameGenerationFlowScale)
+            val forceDoublePresent = settings.xboxForceDoublePresentDefault().first()
+            showGame(title, gameFile, gameId, frameGeneration, forceDoublePresent, frameGenerationPreset, frameGenerationFlowScale)
         }
     }
 
-    private fun showGame(title: String, gameFile: File, gameId: String, initialFrameGeneration: Boolean, frameGenerationPreset: Int, frameGenerationFlowScale: Float) {
+    private fun showGame(title: String, gameFile: File, gameId: String, initialFrameGeneration: Boolean, initialForceDoublePresent: Boolean, frameGenerationPreset: Int, frameGenerationFlowScale: Float) {
+        // Request the faster mode before the SurfaceView is created, so nativeCreate
+        // sees the selected refresh rate when adaptive 2x pacing is initialized.
+        setFrameGenerationDisplayMode(initialFrameGeneration)
+        // Keep the engine's pacing ceiling aware of the fastest mode even when FG
+        // starts off; a later pause-menu toggle can then request that mode in-place.
+        val frameGenerationRefreshRate = fastestSupportedRefreshRate()
         val coreFile = File(applicationInfo.nativeLibraryDir, "libxemu_libretro_android.so")
         val systemDirectory = File(filesDir, "system").absolutePath
         setContent {
             var pauseMenu by remember { mutableStateOf(false) }
             var nativeStatus by remember { mutableStateOf("Starting xemu…") }
             var frameGeneration by remember { mutableStateOf(initialFrameGeneration) }
+            var forceDoublePresent by remember { mutableStateOf(initialForceDoublePresent) }
             val context = LocalContext.current
             val settings = remember { AppSettings(context) }
             val view = remember { XboxVulkanSurfaceView(context, coreFile.absolutePath, systemDirectory, gameFile.absolutePath,
-                frameGeneration, frameGenerationPreset, frameGenerationFlowScale) }
+                frameGeneration, forceDoublePresent, frameGenerationPreset, frameGenerationFlowScale, frameGenerationRefreshRate) }
             SideEffect { xboxView = view }
             LaunchedEffect(view) {
                 while (true) {
@@ -102,8 +145,14 @@ class OriginalXboxGameActivity : ComponentActivity() {
             fun resume() { pauseMenu = false; view.setPaused(false) }
             fun toggleFrameGeneration() {
                 frameGeneration = !frameGeneration
-                view.setFrameGeneration(frameGeneration)
+                setFrameGenerationDisplayMode(frameGeneration)
+                view.setFrameGeneration(frameGeneration, forceDoublePresent)
                 if (gameId.isNotBlank()) lifecycleScope.launch { settings.setXboxFrameGenerationForGame(gameId, frameGeneration) }
+            }
+            fun toggleForceDoublePresent() {
+                forceDoublePresent = !forceDoublePresent
+                view.setFrameGeneration(frameGeneration, forceDoublePresent)
+                lifecycleScope.launch { settings.setXboxForceDoublePresentDefault(forceDoublePresent) }
             }
             BackHandler { if (pauseMenu) resume() else pause() }
 
@@ -132,7 +181,10 @@ class OriginalXboxGameActivity : ComponentActivity() {
                                 Text("Xbox pause menu", color = Color.White, style = MaterialTheme.typography.headlineSmall)
                                 Text("Xbox game saves are stored on the emulated HDD. xemu does not support save states.", color = Color(0xFFB8BFCE))
                                 OutlinedButton(onClick = ::toggleFrameGeneration, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Frame generation: ${if (frameGeneration) "On · 2×" else "Off"}")
+                                    Text("Frame generation: ${if (!frameGeneration) "Off" else if (forceDoublePresent) "On · forced 2×" else "On · adaptive"}")
+                                }
+                                OutlinedButton(onClick = ::toggleForceDoublePresent, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Force 2× on 60 Hz: ${if (forceDoublePresent) "On · may cap near 30 fps" else "Off · adaptive"}")
                                 }
                                 Text("This setting is saved for this Xbox game. It falls back when the display or Vulkan GPU cannot support it.", color = Color(0xFFB8BFCE), style = MaterialTheme.typography.bodySmall)
                                 Button(onClick = ::resume, modifier = Modifier.fillMaxWidth()) { Text("Resume") }
@@ -192,7 +244,12 @@ class OriginalXboxGameActivity : ComponentActivity() {
 
     override fun onPause() { xboxView?.setPaused(true); super.onPause() }
     override fun onResume() { super.onResume(); xboxView?.setPaused(false) }
-    override fun onDestroy() { xboxView?.dispose(); xboxView = null; super.onDestroy() }
+    override fun onDestroy() {
+        setFrameGenerationDisplayMode(false)
+        xboxView?.dispose()
+        xboxView = null
+        super.onDestroy()
+    }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val button = when (event.keyCode) {
@@ -200,10 +257,10 @@ class OriginalXboxGameActivity : ComponentActivity() {
             KeyEvent.KEYCODE_DPAD_DOWN -> 5
             KeyEvent.KEYCODE_DPAD_LEFT -> 6
             KeyEvent.KEYCODE_DPAD_RIGHT -> 7
-            KeyEvent.KEYCODE_BUTTON_A -> 0
-            KeyEvent.KEYCODE_BUTTON_B -> 8
-            KeyEvent.KEYCODE_BUTTON_X -> 1
-            KeyEvent.KEYCODE_BUTTON_Y -> 9
+            KeyEvent.KEYCODE_BUTTON_A -> 8
+            KeyEvent.KEYCODE_BUTTON_B -> 0
+            KeyEvent.KEYCODE_BUTTON_X -> 9
+            KeyEvent.KEYCODE_BUTTON_Y -> 1
             KeyEvent.KEYCODE_BUTTON_SELECT -> 2
             KeyEvent.KEYCODE_BUTTON_START -> 3
             KeyEvent.KEYCODE_BUTTON_L1 -> 10
@@ -235,13 +292,13 @@ class OriginalXboxGameActivity : ComponentActivity() {
     companion object { const val EXTRA_TITLE = "xboxTitle"; const val EXTRA_PATH = "xboxPath"; const val EXTRA_GAME_ID = "xboxGameId" }
 }
 
-private class XboxVulkanSurfaceView(context: Context, private val corePath: String, private val systemPath: String, private val gamePath: String, private val initialFrameGeneration: Boolean, private val frameGenerationPreset: Int, private val frameGenerationFlowScale: Float) : SurfaceView(context), SurfaceHolder.Callback {
+private class XboxVulkanSurfaceView(context: Context, private val corePath: String, private val systemPath: String, private val gamePath: String, private val initialFrameGeneration: Boolean, private val initialForceDoublePresent: Boolean, private val frameGenerationPreset: Int, private val frameGenerationFlowScale: Float, private val frameGenerationRefreshRate: Float) : SurfaceView(context), SurfaceHolder.Callback {
     @Volatile private var handle = 0L
     @Volatile private var disposed = false
     init { holder.addCallback(this); keepScreenOn = true }
     override fun surfaceCreated(holder: SurfaceHolder) {
         if (!disposed) handle = XboxVulkanBridge.nativeCreate(holder.surface, corePath, systemPath, gamePath,
-            initialFrameGeneration, display?.refreshRate ?: 60f, frameGenerationPreset, frameGenerationFlowScale)
+            initialFrameGeneration, initialForceDoublePresent, frameGenerationRefreshRate, frameGenerationPreset, frameGenerationFlowScale)
     }
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         if (handle != 0L) XboxVulkanBridge.nativeResize(handle, width, height)
@@ -249,7 +306,7 @@ private class XboxVulkanSurfaceView(context: Context, private val corePath: Stri
     override fun surfaceDestroyed(holder: SurfaceHolder) { dispose() }
     fun status(): String = if (handle == 0L) "Waiting for Android Vulkan surface…" else XboxVulkanBridge.nativeStatus(handle)
     fun setPaused(paused: Boolean) { if (handle != 0L) XboxVulkanBridge.nativePause(handle, paused) }
-    fun setFrameGeneration(enabled: Boolean) { if (handle != 0L) XboxVulkanBridge.nativeSetFrameGeneration(handle, enabled) }
+    fun setFrameGeneration(enabled: Boolean, forceDoublePresent: Boolean) { if (handle != 0L) XboxVulkanBridge.nativeSetFrameGeneration(handle, enabled, forceDoublePresent) }
     fun setButton(id: Int, pressed: Boolean) { if (handle != 0L) XboxVulkanBridge.nativeButton(handle, id, pressed) }
     fun setAxis(index: Int, x: Float, y: Float) { if (handle != 0L) XboxVulkanBridge.nativeAxis(handle, index, x, y) }
     fun dispose() {
@@ -279,8 +336,8 @@ private fun XboxTouchControls(view: XboxVulkanSurfaceView, modifier: Modifier) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Bottom) {
                 XboxStick(view, 1)
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    XboxTap(view, 1, "X")
-                    Row { XboxTap(view, 9, "Y"); XboxTap(view, 0, "A"); XboxTap(view, 8, "B") }
+                    XboxTap(view, 9, "X")
+                    Row { XboxTap(view, 1, "Y"); XboxTap(view, 8, "A"); XboxTap(view, 0, "B") }
                 }
             }
         }

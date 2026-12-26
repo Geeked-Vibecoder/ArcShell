@@ -230,8 +230,8 @@ private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -
         GuidePanel("3 · Set up PS2", "Import a BIOS dumped from your own PS2 in Settings → PS2 firmware. Then import your PS2 game image and launch it from Library. ArcShell selects its PS2 core for your device, starts at native 1× resolution, and uses OpenGL ES on ARM64. Speed and compatibility still vary by game and device.", "PS2 settings", onSettings)
         GuidePanel("4 · Prepare Original Xbox", "Open Settings → Original Xbox firmware and import the 512 byte MCPX 1.0 boot ROM and Complex 4627 BIOS dumped from your own console. ArcShell creates its clean starter HDD on first launch. In Library, import an Xbox XISO (.xiso) or compatible Xbox-format (.iso) image; a raw Redump ISO needs conversion to XISO first.", "Xbox settings", onSettings)
         GuidePanel("5 · Play Original Xbox", "Tap Play on the Xbox game. It opens in landscape with Xbox touch controls: left stick moves, right stick looks, A/B/X/Y are the face buttons, and LB/RB/LT/RT are on the left control cluster. Tap Pause at the top to resume or exit to Library. Save from inside the game; xemu does not support ArcShell save states. Xbox is experimental. Halo's first-level 3D interior and tutorial controls have been verified in MuMu, but other games and physical Android devices still need testing.", "Go to Library", onLibrary)
-        GuidePanel("6 · Xbox frame generation", "Open Settings → Xbox frame generation to set the default, or toggle it per game from the Xbox pause menu. It synthesizes an optical-flow midpoint. Displays near twice the Xbox core rate can present both midpoint and real frames; a 60 Hz panel gets one midpoint per core frame so frame generation does not halve game cadence. The Performance preset reduces GPU work. Unsupported Vulkan formats fall back to normal frames.", "Frame generation settings", onSettings)
-        GuidePanel("7 · PS2 frame interpolation", "Open Settings → PS2 frame interpolation to enable its experimental GLES midpoint blend. On high-refresh displays it presents the generated blend and the real frame; on 60 Hz it draws one midpoint per core frame to avoid slowing the game. This lightweight blend can show ghosting and is not the Xbox optical-flow algorithm.", "PS2 frame interpolation settings", onSettings)
+        GuidePanel("6 · Xbox frame generation", "Open Settings → Xbox frame generation to set the default, or toggle it per game from the Xbox pause menu. It synthesizes an optical-flow midpoint. The renderer measures actual cadence and presents midpoint plus real frames when the display has refresh budget; at 60/60 it uses one midpoint to avoid throttling. The Performance preset reduces GPU work. Unsupported Vulkan formats fall back to normal frames.", "Frame generation settings", onSettings)
+        GuidePanel("7 · PS2 frame interpolation", "Open Settings → PS2 frame interpolation to enable its experimental GLES midpoint blend. It biases fast-changing pixels toward the current frame to reduce trails. The renderer uses measured cadence to present midpoint plus real frames only when the display has refresh budget; at 60/60 it uses one midpoint. This is a lightweight blend, not Xbox optical flow.", "PS2 frame interpolation settings", onSettings)
         GuidePanel("7 · Pause and save", "For cores that support save states, tap Pause or press Android Back, choose one of five slots, then save or load an occupied slot. Existing single-slot saves remain available in slot 1. Xbox uses its in-game saves on the emulated HDD instead of save states.", null, {})
         GuidePanel("8 · Find homebrew", "Catalog is for legal homebrew and feeds you trust. Add a feed in Settings, then sync it from Catalog. ArcShell does not include commercial game files or console firmware.", "Open Catalog", onCatalog)
         GuidePanel("If a game will not start", "Check that the file is fully copied and assigned to the right console. For PS2, confirm a valid BIOS is imported. For Xbox, confirm both firmware files are ready in Settings and use an Xbox-format image. Xbox compatibility still varies by game and Android GPU; close and relaunch the title if a scene fails to draw, then report the game and device in the project issue tracker.", null, {})
@@ -309,6 +309,9 @@ private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -
 @Composable private fun SettingsScreen(feeds: List<FeedEntity>, romRoot: String, feedUrl: String, xboxFrameGenerationDefault: Boolean, xboxFrameGenerationPreset: Int, xboxFrameGenerationFlowScale: Float, ps2FrameInterpolationDefault: Boolean, onFrameGenerationDefault: (Boolean) -> Unit, onFrameGenerationPreset: (Int) -> Unit, onFrameGenerationFlowScale: (Float) -> Unit, onPs2FrameInterpolationDefault: (Boolean) -> Unit, onUrl: (String) -> Unit, onAdd: (String, String) -> Unit, onRemove: (Long) -> Unit, onRefresh: (String) -> Unit, onRomRoot: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val appSettings = remember(context) { AppSettings(context) }
+    val xboxForceDoublePresent by appSettings.xboxForceDoublePresentDefault().collectAsStateWithLifecycle(false)
+    val ps2ForceDoublePresent by appSettings.ps2ForceDoublePresentDefault().collectAsStateWithLifecycle(false)
     var biosStatus by remember { mutableStateOf("") }
     var xboxMcpXStatus by remember { mutableStateOf(xboxFirmwareStatus(context, "mcpx_1.0.bin", 512L)) }
     var xboxBiosStatus by remember { mutableStateOf(readXboxBiosStatus(context)) }
@@ -405,13 +408,20 @@ private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -
             Text(xboxBiosStatus, color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 3.dp))
             Text("ArcShell uses its built-in Vulkan display path for xemu. Xbox support is experimental and game compatibility and speed vary by device.", color = Accent, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
         }
-        SettingsPanel("Xbox frame generation", "Experimental optical-flow interpolation for the Original Xbox Vulkan renderer. High-refresh displays can present true 2× output. On 60 Hz, ArcShell displays one generated midpoint per core frame to avoid throttling the game.") {
+        SettingsPanel("Xbox frame generation", "Experimental optical-flow interpolation for the Original Xbox Vulkan renderer. ArcShell measures actual cadence and presents true 2× output when the display has refresh budget. At 60/60 it uses one midpoint to avoid throttling the game.") {
             Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Enable by default for Xbox games", color = Color.White, style = MaterialTheme.typography.bodyMedium)
                     Text("Performance preset · true 2× on high-refresh displays · off by default", color = Muted, style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(checked = xboxFrameGenerationDefault, onCheckedChange = onFrameGenerationDefault)
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Force 2× presents on low-refresh displays", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                    Text("Can cap a 60 Hz game near 30 fps. Off keeps adaptive pacing.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = xboxForceDoublePresent, onCheckedChange = { enabled -> scope.launch { appSettings.setXboxForceDoublePresentDefault(enabled) } })
             }
             Text("Optical-flow quality", color = Color.White, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 10.dp))
             Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -424,13 +434,20 @@ private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -
             Text("Motion scale · ${"%.2f".format(flowScale)}×", color = Color.White, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
             Slider(value = flowScale, onValueChange = { flowScale = it }, onValueChangeFinished = { onFrameGenerationFlowScale(flowScale) }, valueRange = 0.5f..1.5f, steps = 9)
         }
-        SettingsPanel("PS2 frame interpolation", "Experimental GLES midpoint blend for the PS2 renderer. High-refresh displays get midpoint + real frames; 60 Hz displays get one midpoint per core frame. This is lighter than Xbox optical flow and can show ghosting.") {
+        SettingsPanel("PS2 frame interpolation", "Experimental motion-aware GLES midpoint blend for PS2. It presents midpoint + real frames when measured cadence fits the display; at 60/60 it uses one midpoint. This is lighter than Xbox optical flow and may still show artifacts.") {
             Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Enable by default for PS2 games", color = Color.White, style = MaterialTheme.typography.bodyMedium)
                     Text("Experimental GLES blend · off by default", color = Muted, style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(checked = ps2FrameInterpolationDefault, onCheckedChange = onPs2FrameInterpolationDefault)
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Force 2× presents on low-refresh displays", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                    Text("At 60 Hz this may reduce game cadence to about 30 fps.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = ps2ForceDoublePresent, onCheckedChange = { enabled -> scope.launch { appSettings.setPs2ForceDoublePresentDefault(enabled) } })
             }
         }
     }

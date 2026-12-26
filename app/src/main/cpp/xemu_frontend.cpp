@@ -54,9 +54,9 @@ void *g_xemuModule = nullptr;
 class Engine {
 public:
     Engine(ANativeWindow *window, std::string corePath, std::string systemPath, std::string gamePath,
-           bool frameGeneration, float displayRefreshRate, int frameGenerationPreset, float frameGenerationFlowScale)
+           bool frameGeneration, bool forceDoublePresent, float displayRefreshRate, int frameGenerationPreset, float frameGenerationFlowScale)
         : window_(window), corePath_(std::move(corePath)), systemPath_(std::move(systemPath)), gamePath_(std::move(gamePath)),
-          frameGenerationRequested_(frameGeneration),
+          frameGenerationRequested_(frameGeneration), forceDoublePresent_(forceDoublePresent),
           frameGenerationPreset_(std::clamp(frameGenerationPreset, 0, 2)),
           frameGenerationFlowScale_(std::clamp(frameGenerationFlowScale, 0.5f, 1.5f)), displayRefreshRate_(displayRefreshRate) {
         // The present path runs once per emulated frame. Keep small Vulkan submit
@@ -83,7 +83,10 @@ public:
         if (worker_.joinable()) worker_.join();
     }
     void pause(bool value) { paused_.store(value); }
-    void setFrameGeneration(bool value) { frameGenerationRequested_.store(value); }
+    void setFrameGeneration(bool value, bool forceDoublePresent) {
+        frameGenerationRequested_.store(value);
+        forceDoublePresent_.store(forceDoublePresent);
+    }
     void resize(int width, int height) {
         requestedWidth_.store(std::max(1, width));
         requestedHeight_.store(std::max(1, height));
@@ -215,6 +218,7 @@ private:
     std::atomic<bool> stop_{false};
     std::atomic<bool> paused_{false};
     std::atomic<bool> frameGenerationRequested_{false};
+    std::atomic<bool> forceDoublePresent_{false};
     const std::atomic<int> frameGenerationPreset_;
     const std::atomic<float> frameGenerationFlowScale_;
     std::atomic<int> requestedWidth_{1};
@@ -227,6 +231,7 @@ private:
     std::atomic<uint64_t> audioWrite_{0};
     std::atomic<uint64_t> audioRead_{0};
     std::atomic<double> frameRate_{60.0};
+    std::atomic<double> measuredFrameRate_{60.0};
     const float displayRefreshRate_;
     std::atomic<unsigned> rotation_{0};
     AAudioStream *audioStream_ = nullptr;
@@ -754,9 +759,11 @@ bool Engine::prepareFrameGeneration(unsigned width, unsigned height, VkFormat so
         setFrameGenStatus("Frame generation unavailable on this Vulkan GPU; using normal frames");
         return false;
     }
-    if (displayRefreshRate_ + 0.5f < static_cast<float>(frameRate_.load()) * 1.8f) {
-        setFrameGenStatus("Win-FG 2× requested on a " + std::to_string(static_cast<int>(std::round(displayRefreshRate_))) +
-                          " Hz display; cadence may drop or slow the game");
+    if (displayRefreshRate_ + 0.5f < static_cast<float>(frameRate_.load()) * 1.8f && forceDoublePresent_.load()) {
+        setFrameGenStatus("Win-FG forced 2× on a " + std::to_string(static_cast<int>(std::round(displayRefreshRate_))) +
+                          " Hz display; the game may slow to about half rate");
+    } else if (displayRefreshRate_ + 0.5f < static_cast<float>(frameRate_.load()) * 1.8f) {
+        setFrameGenStatus("Win-FG adaptive pacing · measuring source cadence");
     }
     if (swapImages_.size() < 3) {
         frameHistoryValid_ = false;
@@ -848,12 +855,12 @@ bool Engine::prepareFrameGeneration(unsigned width, unsigned height, VkFormat so
 bool Engine::presentWithFrameGeneration(unsigned width, unsigned height, VkImage source, VkImageLayout sourceLayout,
                                         VkSemaphore coreSignal, uint32_t imageIndex) {
     if (imageIndex >= swapImages_.size() || !prepareFrameGeneration(width, height, coreImageFormat_) || !frameHistoryValid_) return false;
-    // Two presents per xemu frame only fit when the display has roughly twice
-    // the core cadence. On a 60 Hz display xemu normally runs near 60 Hz; queueing
-    // both through FIFO throttles the game to about 30 Hz. Keep the optical-flow
-    // midpoint, but present it once per core frame on low-refresh displays. A
-    // 120 Hz display still gets midpoint + real frame (true 2x presentation).
-    const bool doublePresent = displayRefreshRate_ + 0.5f >= static_cast<float>(frameRate_.load()) * 1.8f;
+    // Use measured throughput rather than the advertised video rate: a game
+    // below half of a 60 Hz panel can spend the spare refreshes on generated
+    // frames. At normal 60/60, a second FIFO present would throttle the game.
+    const double sourceRate = std::clamp(measuredFrameRate_.load(), 10.0, 120.0);
+    const bool forcedDoublePresent = forceDoublePresent_.load();
+    const bool doublePresent = forcedDoublePresent || displayRefreshRate_ + 0.5f >= static_cast<float>(sourceRate) * 1.8f;
     uint32_t realImageIndex = imageIndex;
     if (doublePresent) {
         VkResult acquire = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, secondAcquireSemaphore_, VK_NULL_HANDLE, &realImageIndex);
@@ -1043,7 +1050,10 @@ bool Engine::presentWithFrameGeneration(unsigned width, unsigned height, VkImage
     if (generatedPresentResult == VK_ERROR_OUT_OF_DATE_KHR || realPresentResult == VK_ERROR_OUT_OF_DATE_KHR ||
         generatedPresentResult == VK_SUBOPTIMAL_KHR || realPresentResult == VK_SUBOPTIMAL_KHR) recreatePending_.store(true);
     frameReady_.store(true);
-    if (doublePresent) setFrameGenStatus("Win-FG 2× · performance preset");
+    if (forcedDoublePresent) setFrameGenStatus("Win-FG forced 2× · " +
+                                               std::to_string(static_cast<int>(std::round(displayRefreshRate_))) + " Hz panel may cap the game near 30 fps");
+    else if (doublePresent) setFrameGenStatus("Win-FG adaptive 2× · performance preset · source " +
+                                              std::to_string(static_cast<int>(std::round(sourceRate))) + " fps");
     else setFrameGenStatus("Win-FG midpoint mode · one present/frame at " +
                            std::to_string(static_cast<int>(std::round(displayRefreshRate_))) + " Hz to avoid throttling");
     return true;
@@ -1345,7 +1355,15 @@ void Engine::runWorker() {
         }
         activeSwapIndex_.store(imageIndex);
         frameReady_.store(false);
+        const auto coreRunStart = std::chrono::steady_clock::now();
         api_.run();
+        const auto coreRunEnd = std::chrono::steady_clock::now();
+        const double coreRunSeconds = std::chrono::duration<double>(coreRunEnd - coreRunStart).count();
+        const double targetRate = std::clamp(frameRate_.load(), 40.0, 120.0);
+        const double sampleRate = coreRunSeconds > (0.85 / targetRate)
+            ? std::clamp(1.0 / coreRunSeconds, 10.0, targetRate) : targetRate;
+        const double oldRate = measuredFrameRate_.load();
+        measuredFrameRate_.store(oldRate * 0.85 + sampleRate * 0.15);
         if (!frameReady_.load()) present(false, swapExtent_.width, swapExtent_.height);
         const auto now = std::chrono::steady_clock::now();
         if (now < nextFrame) std::this_thread::sleep_until(nextFrame);
@@ -1542,7 +1560,7 @@ void Engine::log(enum retro_log_level level, const char *format, ...) {
 extern "C" JNIEXPORT jlong JNICALL
 Java_dev_arcshell_standalone_XboxVulkanBridge_nativeCreate(JNIEnv *env, jclass, jobject surface,
                                                            jstring corePath, jstring systemPath, jstring gamePath,
-                                                           jboolean frameGeneration, jfloat displayRefreshRate,
+                                                           jboolean frameGeneration, jboolean forceDoublePresent, jfloat displayRefreshRate,
                                                            jint frameGenerationPreset, jfloat frameGenerationFlowScale) {
     ANativeWindow *window = ANativeWindow_fromSurface(env, surface);
     if (!window) return 0;
@@ -1550,7 +1568,7 @@ Java_dev_arcshell_standalone_XboxVulkanBridge_nativeCreate(JNIEnv *env, jclass, 
     const char *systemChars = env->GetStringUTFChars(systemPath, nullptr);
     const char *gameChars = env->GetStringUTFChars(gamePath, nullptr);
     auto *engine = new Engine(window, coreChars ? coreChars : "", systemChars ? systemChars : "", gameChars ? gameChars : "",
-                              frameGeneration == JNI_TRUE, displayRefreshRate, frameGenerationPreset, frameGenerationFlowScale);
+                              frameGeneration == JNI_TRUE, forceDoublePresent == JNI_TRUE, displayRefreshRate, frameGenerationPreset, frameGenerationFlowScale);
     if (coreChars) env->ReleaseStringUTFChars(corePath, coreChars);
     if (systemChars) env->ReleaseStringUTFChars(systemPath, systemChars);
     if (gameChars) env->ReleaseStringUTFChars(gamePath, gameChars);
@@ -1559,8 +1577,8 @@ Java_dev_arcshell_standalone_XboxVulkanBridge_nativeCreate(JNIEnv *env, jclass, 
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_dev_arcshell_standalone_XboxVulkanBridge_nativeSetFrameGeneration(JNIEnv *, jclass, jlong handle, jboolean enabled) {
-    if (auto *engine = reinterpret_cast<Engine *>(handle)) engine->setFrameGeneration(enabled == JNI_TRUE);
+Java_dev_arcshell_standalone_XboxVulkanBridge_nativeSetFrameGeneration(JNIEnv *, jclass, jlong handle, jboolean enabled, jboolean forceDoublePresent) {
+    if (auto *engine = reinterpret_cast<Engine *>(handle)) engine->setFrameGeneration(enabled == JNI_TRUE, forceDoublePresent == JNI_TRUE);
 }
 
 extern "C" JNIEXPORT void JNICALL

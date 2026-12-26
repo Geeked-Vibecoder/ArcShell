@@ -36,11 +36,13 @@ MuMu verification on Halo reached the first-level tutorial, rendered the 3D scen
 
 ### Experimental Xbox frame generation
 
-ArcShell includes a built-in Win-FG optical-flow midpoint path for the Original Xbox Vulkan renderer. Enable the global default in **Settings → Xbox frame generation**, or toggle it for one title in the Xbox pause menu. A display near twice the core cadence gets the generated midpoint and real frame. On a 60 Hz display, the path presents one midpoint per core frame so it does not make a 60 fps core wait for two FIFO refreshes. Performance, Balanced, and Quality flow presets plus a motion scale are configurable in Settings; Performance is the default preset when enabled and skips the extra global-motion and flow-cleanup passes to reduce GPU work.
+ArcShell includes a built-in Win-FG optical-flow midpoint path for the Original Xbox Vulkan renderer. Enable the global default in **Settings → Xbox frame generation**, or toggle it for one title in the Xbox pause menu. The renderer measures actual core cadence and presents midpoint plus real frames when the display has enough refresh budget. At 60/60 it presents one midpoint per core frame so it does not force the game down to 30 fps. The optional **Force 2× presents on low-refresh displays** switch deliberately bypasses that pacing rule; on a 60 Hz panel it may cap the game near 30 fps. Performance, Balanced, and Quality flow presets plus a motion scale are configurable in Settings; Performance skips extra global-motion and flow-cleanup passes to reduce GPU work.
 
-The renderer checks Vulkan formats and swapchain image count before enabling interpolation. Unsupported configurations keep normal rendering and show the reason on screen. MuMu's 60 Hz guest uses the single-midpoint path; it cannot show 120 distinct refreshes.
+The renderer checks Vulkan formats and swapchain image count before enabling interpolation. Unsupported configurations keep normal rendering and show the reason on screen. While interpolation is enabled, ArcShell requests the fastest supported display mode at the current resolution and restores the previous preference when disabled; Android or the device can decline the request. MuMu exposes only 60 Hz, so its preview cannot verify the 120 Hz path.
 
-PS2 has a separate opt-in **Settings → PS2 frame interpolation** feature on its OpenGL ES path. It captures consecutive rendered frames and blends a midpoint. High-refresh displays can present the blend and the real frame; 60 Hz displays present one midpoint per core frame. This is a lightweight blend and can show ghosting; it does not use Xbox's optical-flow engine. Both features are off by default. Unsupported GL/Vulkan configurations continue with normal rendering.
+PS2 has a separate opt-in **Settings → PS2 frame interpolation** feature on its OpenGL ES path. It captures consecutive rendered frames and uses a motion-aware midpoint blend: stable pixels blend, while strongly changing pixels favor the newest frame to reduce trails. Measured source cadence controls whether it presents midpoint plus real frames; at 60/60 it presents one midpoint per core frame. Its optional force-2× switch can make the same 60 Hz tradeoff as Xbox. This remains a lightweight approximation and does not use Xbox's optical-flow engine. Both interpolation features are off by default. Unsupported GL/Vulkan configurations continue with normal rendering.
+
+ArcShell 1.5.1 adds an opt-in forced-2× mode for low-refresh displays and a cheaper single-texture pass for the PS2 real frame after its midpoint. Forced 2× can still add input latency or cap a 60 Hz game's cadence near 30 fps. On MuMu, the updated PS2 preview rendered God of War II's opening combat scene for 3 minutes 27 seconds with forced 2× enabled; movement and attacks responded, and no crash appeared in the sampled checks. This verifies only that opening segment on MuMu, not full-game compatibility or a measured speed improvement. Signed ARM64 and x86_64 APKs are available below.
 
 Save states can be large and may depend on the game and core version. Keep ordinary game saves as well.
 
@@ -74,7 +76,7 @@ Open the in-app **Guide** for usage help. The detailed development walkthrough r
 
 Install the APK that matches your Android device:
 
-- [Android phones and tablets (ARM64)](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.5-arm64-v8a.apk)
-- [MuMu and other x86_64 emulators](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.5-x86_64.apk)
+- [Android phones and tablets (ARM64)](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.5.1-arm64-v8a.apk)
+- [MuMu and other x86_64 emulators](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.5.1-x86_64.apk)
 
-Both release APKs are signed. Android 11 or newer is required. ArcShell 1.5 adds a lower-latency 60 Hz Xbox midpoint path and experimental PS2 GLES frame interpolation. It can update an existing ArcShell install in place when the matching ABI APK is installed.
+Both release APKs are signed with the established ArcShell update key. Android 11 or newer is required. Install the matching ABI APK to update an existing ArcShell release install in place.

@@ -70,6 +70,34 @@ import kotlin.math.hypot
 class EmbeddedGameActivity : ComponentActivity() {
     private var descriptor: ParcelFileDescriptor? = null
     private var retroView: GLRetroView? = null
+    private var normalPreferredDisplayModeId: Int? = null
+
+    /** Prefer the fastest mode at the current resolution while PS2 interpolation is active. */
+    private fun setInterpolationDisplayMode(enabled: Boolean): Float {
+        val display = windowManager.defaultDisplay
+        if (normalPreferredDisplayModeId == null) {
+            normalPreferredDisplayModeId = window.attributes.preferredDisplayModeId
+        }
+        val normalModeId = normalPreferredDisplayModeId ?: 0
+        val currentMode = display.mode
+        val fastestCompatibleMode = display.supportedModes
+            .asSequence()
+            .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
+            .maxByOrNull { it.refreshRate }
+        val interpolationRefreshRate = if (enabled) fastestCompatibleMode?.refreshRate ?: currentMode.refreshRate else currentMode.refreshRate
+        val requestedModeId = if (enabled && fastestCompatibleMode != null &&
+            fastestCompatibleMode.refreshRate > currentMode.refreshRate + 0.5f) {
+            fastestCompatibleMode.modeId
+        } else {
+            normalModeId
+        }
+        val attributes = window.attributes
+        if (attributes.preferredDisplayModeId != requestedModeId) {
+            attributes.preferredDisplayModeId = requestedModeId
+            window.attributes = attributes
+        }
+        return interpolationRefreshRate
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -109,12 +137,16 @@ class EmbeddedGameActivity : ComponentActivity() {
                     toastAndClose("Original Xbox needs ArcShell's Vulkan display bridge, which is not wired into this build yet.")
                     return@launch
                 }
-                val ps2Interpolation = AppSettings(this@EmbeddedGameActivity).ps2FrameInterpolationDefault().first()
-                startCore(title, platform, readyPath, core, ps2Interpolation)
+                val settings = AppSettings(this@EmbeddedGameActivity)
+                val ps2Interpolation = settings.ps2FrameInterpolationDefault().first()
+                val forceDoublePresent = settings.ps2ForceDoublePresentDefault().first()
+                startCore(title, platform, readyPath, core, ps2Interpolation, forceDoublePresent)
             }
         } else lifecycleScope.launch {
-            val ps2Interpolation = AppSettings(this@EmbeddedGameActivity).ps2FrameInterpolationDefault().first()
-            startCore(title, platform, path, core, ps2Interpolation)
+            val settings = AppSettings(this@EmbeddedGameActivity)
+            val ps2Interpolation = settings.ps2FrameInterpolationDefault().first()
+            val forceDoublePresent = settings.ps2ForceDoublePresentDefault().first()
+            startCore(title, platform, path, core, ps2Interpolation, forceDoublePresent)
         }
     }
 
@@ -182,7 +214,11 @@ class EmbeddedGameActivity : ComponentActivity() {
         return target
     }
 
-    private fun startCore(title: String, platform: String, path: String, core: EmbeddedCore, ps2Interpolation: Boolean) {
+    private fun startCore(title: String, platform: String, path: String, core: EmbeddedCore, ps2Interpolation: Boolean, forceDoublePresent: Boolean) {
+        val isPs2 = platform.equals("PS2", ignoreCase = true)
+        // Request high refresh before creating GLRetroView so it samples the selected
+        // mode for pacing. Displays without a faster compatible mode remain unchanged.
+        val interpolationRefreshRate = setInterpolationDisplayMode(isPs2 && ps2Interpolation)
         val data = GLRetroViewData(this).apply {
             coreFilePath = core.libraryName
             if (platform.equals("PS2", ignoreCase = true)) openGLESVersion = 3
@@ -223,8 +259,7 @@ class EmbeddedGameActivity : ComponentActivity() {
             }
         }
         val view = GLRetroView(this, data)
-        val isPs2 = platform.equals("PS2", ignoreCase = true)
-        view.setFrameInterpolation(isPs2 && ps2Interpolation, windowManager.defaultDisplay.refreshRate)
+        view.setFrameInterpolation(isPs2 && ps2Interpolation, interpolationRefreshRate, forceDoublePresent)
         retroView = view
         val stateFile = stateFileFor(title, platform, path, core.libraryName)
         // Several libretro cores (including PCSX2) leave port 0 disconnected until the
@@ -262,7 +297,7 @@ class EmbeddedGameActivity : ComponentActivity() {
                         if (isPs2 && ps2Interpolation) {
                             val refresh = windowManager.defaultDisplay.refreshRate
                             Text(
-                                if (refresh >= 119f) "PS2 GLES blend · midpoint + real frame" else "PS2 GLES midpoint blend · ${refresh.toInt()} Hz",
+                                if (forceDoublePresent) "PS2 GLES forced 2× · ${refresh.toInt()} Hz" else "PS2 GLES adaptive blend · ${refresh.toInt()} Hz",
                                 color = Color.White.copy(alpha = 0.5f),
                                 style = MaterialTheme.typography.labelSmall
                             )
@@ -375,6 +410,7 @@ class EmbeddedGameActivity : ComponentActivity() {
     override fun onDestroy() {
         // GLRetroView owns native teardown through the Activity lifecycle. Calling its
         // destroy method here as well could unload a core twice during exit.
+        setInterpolationDisplayMode(false)
         super.onDestroy()
         retroView = null
         descriptor?.close(); descriptor = null
