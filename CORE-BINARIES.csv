@@ -4,7 +4,7 @@
 "gambatte","gambatte_libretro_android.so.zip","4703a83b1b73f3498ddf54b15b030e624eab8a7e7a609887e9e72ef4d984a5b6","libretro_gambatte.so","3372360"
 "mgba","mgba_libretro_android.so.zip","44e562ccea7558a73f7cd5113c50c03e624cf5603613d44e228ea93445468918","libretro_mgba.so","2472272"
 "genesis_plus_gx","genesis_plus_gx_libretro_android.so.zip","8b748c46810124324d06dd100c2c7d93c89724629e61de85c1147ebfa9e626ce","libretro_genesis_plus_gx.so","11071592"
-"pcsx_rearmed","pcsx_rearmed_libretro_android.so.zip","375473e4ba24ba0b9a353ea85c0842e7b0638991d222bd055bc81cce46a5a38f","libretro_pcsx_rearmed.so","1578408"
+"pcsx_rearmed-arm64-v8a","pcsx_rearmed_libretro_android.so.zip","375473e4ba24ba0b9a353ea85c0842e7b0638991d222bd055bc81cce46a5a38f","libpcsx_rearmed_libretro_android.so","1578408"
 "melonds","melonds_libretro_android.so.zip","c3f9feade71fd67c12a9d0b13eb1bb66093d9f39201f41e821fef4a1cd3964d9","libretro_melonds.so","2086736"
 "mupen64plus_next_gles3","mupen64plus_next_gles3_libretro_android.so.zip","636e4b4cd64362d8057266eaa1ff6c88db23c8453a7abd3c5f2a120e553f49ef","libretro_mupen64plus_next_gles3.so","6203512"
 "flycast","flycast_libretro_android.so.zip","8e63dd866f2e0732a900e02f8b0691d70007f6806e960e6de7f17330c0de06fd","libretro_flycast.so","17208920"
@@ -18,3 +18,4 @@ x86_64-quicknes,quicknes_libretro_android.so.zip,51720530b267ef5937294d1f25439ed
 pcee2-x86_64,pcee2_libretro_android.so.zip,81a960cadaaabf681ea10bce1d3eba5b371d0bb554378fe7e37cdbb4c0463b91,libpcee2_libretro_android.so,34840056
 play-arm64-v8a,play_libretro_android.so.zip,1bf20a22ca201409a53d7fbc865c29d9e8b6e1cbb6068e72c815eb4617bc4c94,libplay_libretro_android.so,5532488
 play-x86_64,play_libretro_android.so.zip,72cec871ae8db14d0b5e7b4338d39aae722c8febe897c7445adbc89018752dba,libplay_libretro_android.so,6121064
+"pcsx-rearmed-x86_64","pcsx_rearmed_libretro_android.so.zip","42c360a2a39808aba111f396563853574645a89daf7a37977af89df312aa1e2f","libpcsx_rearmed_libretro_android.so","1992872"

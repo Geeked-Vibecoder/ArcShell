@@ -6,7 +6,7 @@ ArcShell is a standalone Android frontend for game files supplied by the user. I
 
 ## Current platform targets
 
-Bundled ARM64 core libraries are present for NES, SNES, Game Boy and Game Boy Color, Game Boy Advance, Sega Genesis, PlayStation 1, Nintendo DS, Nintendo 64, Dreamcast, PSP, GameCube and Wii, Nintendo 3DS, PlayStation 2, and PlayStation Vita. ARM64 PS2 games route to the standalone ARMSX2 libretro core with an OpenGL ES renderer; x86_64 uses the bundled PCSX2 core. The x86_64 emulator build contains a smaller core set. Compatibility varies by core, game, firmware, and device.
+Bundled ARM64 core libraries are present for NES, SNES, Game Boy and Game Boy Color, Game Boy Advance, Sega Genesis, PlayStation 1, Nintendo DS, Nintendo 64, Dreamcast, PSP, GameCube and Wii, Nintendo 3DS, PlayStation 2, and PlayStation Vita. PlayStation 1 has bundled PCSX-ReARMed cores for ARM64 and x86_64. ARM64 PS2 games route to the standalone ARMSX2 libretro core with an OpenGL ES renderer; x86_64 uses the bundled PCSX2 core. The x86_64 emulator build contains a smaller core set. Compatibility varies by core, game, firmware, and device.
 
 **More consoles are planned.** Original Xbox has an experimental xemu runtime on ARM64 and x86_64. Halo's opening level was verified rendering and responding to touch controls in MuMu for a 3 minute 30 second play check. This does not verify the full campaign, all Xbox games, or native ARM64 performance. PlayStation 3, Nintendo Switch, and Windows PC remain future targets without working runtimes in this version.
 
@@ -25,6 +25,14 @@ Bundled ARM64 core libraries are present for NES, SNES, Game Boy and Game Boy Co
 3. For PS2, open **Settings → PS2 firmware** and import a BIOS dumped from your own console. ArcShell copies it into its app-private PS2 BIOS directory. The BIOS is not included in this repository or APK. On ARM64, ArcShell installs the matching ARMSX2 resource files automatically and starts at native 1× resolution.
 4. Return to **Library** and press **Play**. Use the four-way D-pad, dual analog sticks, face and shoulder buttons, or a compatible connected controller.
 5. Open **Guide** in the launcher for the in-app walkthrough. While playing, Pause or Android Back opens Resume, Save State, Load State, and Exit.
+
+## PlayStation 1
+
+ArcShell bundles PCSX-ReARMed for ARM64 phones and x86_64 emulators. Supported content includes CUE, CHD, PBP, M3U, CCD, TOC, MDF, and other core-recognized PS1 formats. Use **Scan folder** for disc sets so referenced tracks and same-basename companion files are included. Unhinted CUE and CHD files are treated as ambiguous because other consoles use those formats too; assign the console when ArcShell asks.
+
+In **Settings → PS1 firmware**, import an SCPH-1001 BIOS dumped from your own console. ArcShell checks its size and MD5, then stores it in app-private storage. The BIOS is not bundled. The core can use its HLE fallback without a BIOS, with lower compatibility on some games.
+
+MuMu testing on the x86_64 core reached visible gameplay in the author's public PS1 homebrew TetraDemo. The board, falling pieces, score, and preview rendered; touch input advanced the score, and gameplay stayed visible for about 3 minutes 20 seconds from the first score-0 checkpoint to a Game Over screen at score 12. The retail BIOS was recognized but this specific homebrew compilation did not boot with it because the disc lacks a retail license sector. This verifies one homebrew path, not commercial games or all PS1 titles.
 
 ## Original Xbox (experimental)
 
@@ -67,7 +75,7 @@ Catalog accepts JSON feeds configured under **Settings → Repository feeds**. U
 
 ## Licensing
 
-LibretroDroid's license is included as `LICENSE-LIBRETRODROID.txt`. ARMSX2's GPL and third-party resource notices are included under `app/src/main/assets/armsx2-resources/`. `CORE-BINARIES.csv` records bundled core binary archives and checksums. Core projects have their own license and redistribution terms; review those terms before redistributing builds or core binaries.
+LibretroDroid's license is included as `LICENSE-LIBRETRODROID.txt`. ARMSX2's GPL and third-party resource notices are included under `app/src/main/assets/armsx2-resources/`. PCSX-ReARMed's GPL-2.0 license is included at `LICENSE-PCSX-REARMED.txt` and in the app assets; the corresponding source snapshot is `third_party/pcsx-rearmed/pcsx-rearmed-e18c574.tar.gz`, matching upstream commit [e18c574](https://github.com/libretro/pcsx_rearmed/tree/e18c574). `CORE-BINARIES.csv` records bundled core binary archives and checksums. Core projects have their own license and redistribution terms; review those terms before redistributing builds or core binaries.
 
 Open the in-app **Guide** for usage help. The detailed development walkthrough remains in the local development folder and is not published because it contains personal device and file paths.
 
@@ -76,7 +84,7 @@ Open the in-app **Guide** for usage help. The detailed development walkthrough r
 
 Install the APK that matches your Android device:
 
-- [Android phones and tablets (ARM64)](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.5.1-arm64-v8a.apk)
-- [MuMu and other x86_64 emulators](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.5.1-x86_64.apk)
+- [Android phones and tablets (ARM64)](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.5.2-arm64-v8a.apk)
+- [MuMu and other x86_64 emulators](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.5.2-x86_64.apk)
 
 Both release APKs are signed with the established ArcShell update key. Android 11 or newer is required. Install the matching ABI APK to update an existing ArcShell release install in place.

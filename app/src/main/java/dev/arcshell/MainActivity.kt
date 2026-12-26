@@ -227,13 +227,14 @@ private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         GuidePanel("1 · Add a game", "In Library, tap Import file for one game or Scan folder to search that folder and all nested folders. ArcShell detects consoles from file types and folder names; it asks you only when a disc image is ambiguous.", "Open Library", onLibrary)
         GuidePanel("2 · Start playing", "Tap Play on an imported game. The app uses its bundled core for supported systems. Touch controls include a D-pad, two analog sticks, face buttons, and shoulder buttons. Compatible Bluetooth or USB controllers can also send input.", "Go to Library", onLibrary)
-        GuidePanel("3 · Set up PS2", "Import a BIOS dumped from your own PS2 in Settings → PS2 firmware. Then import your PS2 game image and launch it from Library. ArcShell selects its PS2 core for your device, starts at native 1× resolution, and uses OpenGL ES on ARM64. Speed and compatibility still vary by game and device.", "PS2 settings", onSettings)
-        GuidePanel("4 · Prepare Original Xbox", "Open Settings → Original Xbox firmware and import the 512 byte MCPX 1.0 boot ROM and Complex 4627 BIOS dumped from your own console. ArcShell creates its clean starter HDD on first launch. In Library, import an Xbox XISO (.xiso) or compatible Xbox-format (.iso) image; a raw Redump ISO needs conversion to XISO first.", "Xbox settings", onSettings)
-        GuidePanel("5 · Play Original Xbox", "Tap Play on the Xbox game. It opens in landscape with Xbox touch controls: left stick moves, right stick looks, A/B/X/Y are the face buttons, and LB/RB/LT/RT are on the left control cluster. Tap Pause at the top to resume or exit to Library. Save from inside the game; xemu does not support ArcShell save states. Xbox is experimental. Halo's first-level 3D interior and tutorial controls have been verified in MuMu, but other games and physical Android devices still need testing.", "Go to Library", onLibrary)
-        GuidePanel("6 · Xbox frame generation", "Open Settings → Xbox frame generation to set the default, or toggle it per game from the Xbox pause menu. It synthesizes an optical-flow midpoint. The renderer measures actual cadence and presents midpoint plus real frames when the display has refresh budget; at 60/60 it uses one midpoint to avoid throttling. The Performance preset reduces GPU work. Unsupported Vulkan formats fall back to normal frames.", "Frame generation settings", onSettings)
-        GuidePanel("7 · PS2 frame interpolation", "Open Settings → PS2 frame interpolation to enable its experimental GLES midpoint blend. It biases fast-changing pixels toward the current frame to reduce trails. The renderer uses measured cadence to present midpoint plus real frames only when the display has refresh budget; at 60/60 it uses one midpoint. This is a lightweight blend, not Xbox optical flow.", "PS2 frame interpolation settings", onSettings)
-        GuidePanel("7 · Pause and save", "For cores that support save states, tap Pause or press Android Back, choose one of five slots, then save or load an occupied slot. Existing single-slot saves remain available in slot 1. Xbox uses its in-game saves on the emulated HDD instead of save states.", null, {})
-        GuidePanel("8 · Find homebrew", "Catalog is for legal homebrew and feeds you trust. Add a feed in Settings, then sync it from Catalog. ArcShell does not include commercial game files or console firmware.", "Open Catalog", onCatalog)
+        GuidePanel("3 · PlayStation", "The bundled PS1 core supports CUE, CHD, PBP, M3U, CCD, TOC, and MDF disc files. Use Scan folder for CUE/M3U/CCD/TOC/MDF sets so referenced tracks and optional MDS sidecars can be staged together. BIN/IMG/ISO need a PS1 folder hint or manual console assignment. You can import your SCPH-1001 BIOS in Settings → PS1 firmware; the core has an HLE fallback if no BIOS is set.", "PS1 firmware settings", onSettings)
+        GuidePanel("4 · Set up PS2", "Import a BIOS dumped from your own PS2 in Settings → PS2 firmware. Then import your PS2 game image and launch it from Library. ArcShell selects its PS2 core for your device, starts at native 1× resolution, and uses OpenGL ES on ARM64. Speed and compatibility still vary by game and device.", "PS2 settings", onSettings)
+        GuidePanel("5 · Prepare Original Xbox", "Open Settings → Original Xbox firmware and import the 512 byte MCPX 1.0 boot ROM and Complex 4627 BIOS dumped from your own console. ArcShell creates its clean starter HDD on first launch. In Library, import an Xbox XISO (.xiso) or compatible Xbox-format (.iso) image; a raw Redump ISO needs conversion to XISO first.", "Xbox settings", onSettings)
+        GuidePanel("6 · Play Original Xbox", "Tap Play on the Xbox game. It opens in landscape with Xbox touch controls: left stick moves, right stick looks, A/B/X/Y are the face buttons, and LB/RB/LT/RT are on the left control cluster. Tap Pause at the top to resume or exit to Library. Save from inside the game; xemu does not support ArcShell save states. Xbox is experimental. Halo's first-level 3D interior and tutorial controls have been verified in MuMu, but other games and physical Android devices still need testing.", "Go to Library", onLibrary)
+        GuidePanel("7 · Xbox frame generation", "Open Settings → Xbox frame generation to set the default, or toggle it per game from the Xbox pause menu. It synthesizes an optical-flow midpoint. The renderer measures actual cadence and presents midpoint plus real frames when the display has refresh budget; at 60/60 it uses one midpoint to avoid throttling. The Performance preset reduces GPU work. Unsupported Vulkan formats fall back to normal frames.", "Frame generation settings", onSettings)
+        GuidePanel("8 · PS2 frame interpolation", "Open Settings → PS2 frame interpolation to enable its experimental GLES midpoint blend. It biases fast-changing pixels toward the current frame to reduce trails. The renderer uses measured cadence to present midpoint plus real frames only when the display has refresh budget; at 60/60 it uses one midpoint. This is a lightweight blend, not Xbox optical flow.", "PS2 frame interpolation settings", onSettings)
+        GuidePanel("9 · Pause and save", "For cores that support save states, tap Pause or press Android Back, choose one of five slots, then save or load an occupied slot. Existing single-slot saves remain available in slot 1. Xbox uses its in-game saves on the emulated HDD instead of save states.", null, {})
+        GuidePanel("10 · Find homebrew", "Catalog is for legal homebrew and feeds you trust. Add a feed in Settings, then sync it from Catalog. ArcShell does not include commercial game files or console firmware.", "Open Catalog", onCatalog)
         GuidePanel("If a game will not start", "Check that the file is fully copied and assigned to the right console. For PS2, confirm a valid BIOS is imported. For Xbox, confirm both firmware files are ready in Settings and use an Xbox-format image. Xbox compatibility still varies by game and Android GPU; close and relaunch the title if a scene fails to draw, then report the game and device in the project issue tracker.", null, {})
     }
 }
@@ -313,8 +314,37 @@ private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -
     val xboxForceDoublePresent by appSettings.xboxForceDoublePresentDefault().collectAsStateWithLifecycle(false)
     val ps2ForceDoublePresent by appSettings.ps2ForceDoublePresentDefault().collectAsStateWithLifecycle(false)
     var biosStatus by remember { mutableStateOf("") }
+    var ps1BiosStatus by remember { mutableStateOf(readPs1BiosStatus(context)) }
     var xboxMcpXStatus by remember { mutableStateOf(xboxFirmwareStatus(context, "mcpx_1.0.bin", 512L)) }
     var xboxBiosStatus by remember { mutableStateOf(readXboxBiosStatus(context)) }
+    val ps1BiosPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            runCatching {
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("Could not read the selected PS1 BIOS file")
+                }
+                require(bytes.size == 524_288) { "The SCPH-1001 BIOS must be exactly 512 KB" }
+                val md5 = MessageDigest.getInstance("MD5").digest(bytes).joinToString("") { "%02x".format(it) }
+                require(md5.equals("924e392ed05558ffdb115408c263dccf", ignoreCase = true)) {
+                    "This file does not match the SCPH-1001 BIOS checksum"
+                }
+                withContext(Dispatchers.IO) {
+                    val folder = File(context.filesDir, "system").apply { mkdirs() }
+                    val destination = File(folder, "scph1001.bin")
+                    val temporary = File(folder, "scph1001.bin.partial")
+                    temporary.writeBytes(bytes)
+                    if (!temporary.renameTo(destination)) {
+                        temporary.copyTo(destination, overwrite = true)
+                        temporary.delete()
+                    }
+                    destination
+                }
+                ps1BiosStatus = "SCPH-1001 ready · verified 512 KB"
+            }.onFailure { ps1BiosStatus = "PS1 BIOS import failed: ${it.message}" }
+        }
+    }
     val ps2BiosPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
@@ -394,6 +424,10 @@ private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -
         SettingsPanel("Storage", "Downloads default to app-specific external storage under roms/<platform>.") {
             OutlinedTextField(folder, { folder = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Optional ROM root preference") }, placeholder = { Text("App default if blank") }, singleLine = true)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { OutlinedButton(onClick = { onRomRoot(folder) }) { Text("Save preference") } }
+        }
+        SettingsPanel("PS1 firmware", "PCSX-ReARMed looks for scph1001.bin directly in system/. The SCPH-1001 BIOS is optional, but improves compatibility over the HLE fallback.") {
+            Button(onClick = { ps1BiosPicker.launch(arrayOf("*/*")) }) { Icon(Icons.Default.FolderOpen, null); Text(" Import PS1 BIOS") }
+            Text(ps1BiosStatus, color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
         }
         SettingsPanel("PS2 firmware", "PCSX2 requires a BIOS dumped from your own PS2. ArcShell stores it in system/pcsx2/bios.") {
             Button(onClick = { ps2BiosPicker.launch(arrayOf("*/*")) }) { Icon(Icons.Default.FolderOpen, null); Text(" Import PS2 BIOS") }
@@ -477,6 +511,18 @@ private fun readXboxBiosStatus(context: android.content.Context): String {
     }
 }
 
+private fun readPs1BiosStatus(context: android.content.Context): String {
+    val file = File(context.filesDir, "system/scph1001.bin")
+    if (!file.isFile) return "SCPH-1001 · not imported (HLE fallback available)"
+    if (file.length() != 524_288L) return "SCPH-1001 file has an unexpected size (${file.length()} bytes)"
+    val md5 = MessageDigest.getInstance("MD5").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
+    return if (md5.equals("924e392ed05558ffdb115408c263dccf", ignoreCase = true)) {
+        "SCPH-1001 ready · verified 512 KB"
+    } else {
+        "SCPH-1001 file exists · checksum does not match"
+    }
+}
+
 private data class RomFolderScan(
     val detected: List<GameEntity>,
     val ambiguous: List<GameEntity>,
@@ -489,10 +535,9 @@ private fun scanRomFolder(context: android.content.Context, treeUri: android.net
     val folders = java.util.ArrayDeque<Pair<DocumentFile, String>>()
     folders.add(root to (root.name ?: ""))
     val visited = HashSet<String>()
+    val scannedFiles = mutableListOf<Pair<DocumentFile, String>>()
     val detected = mutableListOf<GameEntity>()
     val ambiguous = mutableListOf<GameEntity>()
-    var filesSeen = 0
-    var ignored = 0
 
     while (folders.isNotEmpty()) {
         val (folder, relativePath) = folders.removeLast()
@@ -504,27 +549,94 @@ private fun scanRomFolder(context: android.content.Context, treeUri: android.net
             if (child.isDirectory) {
                 folders.add(child to childPath)
             } else if (child.isFile) {
-                filesSeen++
-                val platform = dev.arcshell.runner.CoreRegistry.detectPlatform(name, childPath)
-                    ?: if (hasXboxXisoHeader(context, child.uri)) "Original Xbox" else null
-                if (platform != null || dev.arcshell.runner.CoreRegistry.isPotentialGameFile(name)) {
-                    val path = child.uri.toString()
-                    val game = GameEntity(
-                        id = localGameId(path),
-                        title = name,
-                        platform = platform ?: "Other",
-                        localPath = path,
-                        fileSizeBytes = child.length(),
-                        runnerType = "AUTO"
-                    )
-                    if (platform == null) ambiguous.add(game) else detected.add(game)
-                } else {
-                    ignored++
+                scannedFiles.add(child to childPath)
+            }
+        }
+    }
+
+    // Hide only files explicitly referenced by a supported disc descriptor or a
+    // conventional same-basename CCD sidecar. Unrelated images remain visible.
+    val filesByRelativePath = scannedFiles.associateBy { it.second.lowercase() }
+    val referencedTracks = HashSet<String>()
+    scannedFiles.forEach descriptorLoop@{ (document, descriptorPath) ->
+        when (descriptorPath.substringAfterLast('.', "").lowercase()) {
+            "cue", "toc" -> discDescriptorReferences(context, document.uri).forEach referenceLoop@{ reference ->
+                val target = cueRelativePath(descriptorPath, reference) ?: return@referenceLoop
+                if (target in filesByRelativePath) referencedTracks.add(target)
+            }
+            "m3u" -> playlistDiscReferences(context, document.uri).forEach referenceLoop@{ reference ->
+                val target = cueRelativePath(descriptorPath, reference) ?: return@referenceLoop
+                if (target in filesByRelativePath) referencedTracks.add(target)
+            }
+            "ccd" -> {
+                val parent = descriptorPath.substringBeforeLast('/', "")
+                val base = descriptorPath.substringAfterLast('/').substringBeforeLast('.')
+                listOf("$base.img", "$base.sub").forEach { sidecarName ->
+                    val target = listOf(parent, sidecarName).filter { it.isNotBlank() }.joinToString("/").lowercase()
+                    if (target in filesByRelativePath) referencedTracks.add(target)
                 }
             }
         }
     }
-    return RomFolderScan(detected, ambiguous, filesSeen, ignored)
+
+    var ignored = 0
+    scannedFiles.forEach { (child, childPath) ->
+        val name = child.name ?: return@forEach
+        if (childPath.lowercase() in referencedTracks) {
+            ignored++
+            return@forEach
+        }
+        val platform = dev.arcshell.runner.CoreRegistry.detectPlatform(name, childPath)
+            ?: if (hasXboxXisoHeader(context, child.uri)) "Original Xbox" else null
+        if (platform != null || dev.arcshell.runner.CoreRegistry.isPotentialGameFile(name)) {
+            val path = child.uri.toString()
+            val game = GameEntity(
+                id = localGameId(path),
+                title = name,
+                platform = platform ?: "Other",
+                localPath = path,
+                fileSizeBytes = child.length(),
+                runnerType = "AUTO"
+            )
+            if (platform == null) ambiguous.add(game) else detected.add(game)
+        } else {
+            ignored++
+        }
+    }
+    return RomFolderScan(detected, ambiguous, scannedFiles.size, ignored)
+}
+
+private fun discDescriptorReferences(context: android.content.Context, uri: android.net.Uri): List<String> = runCatching {
+    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching emptyList()
+    if (bytes.size > 2 * 1024 * 1024) return@runCatching emptyList()
+    val contents = bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
+    val fileLine = Regex("(?im)^\\s*(?:FILE|DATAFILE|AUDIOFILE)\\s+(?:\"([^\"]+)\"|'([^']+)'|(\\S+))\\s+.*$")
+    fileLine.findAll(contents).mapNotNull { match -> match.groupValues.drop(1).firstOrNull { it.isNotBlank() } }.toList()
+}.getOrDefault(emptyList())
+
+private fun playlistDiscReferences(context: android.content.Context, uri: android.net.Uri): List<String> = runCatching {
+    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching emptyList()
+    if (bytes.size > 2 * 1024 * 1024) return@runCatching emptyList()
+    bytes.toString(Charsets.UTF_8).lineSequence()
+        .map { it.trim().removePrefix("\uFEFF") }
+        .filter { it.isNotEmpty() && !it.startsWith("#") }
+        .toList()
+}.getOrDefault(emptyList())
+
+private fun cueRelativePath(cuePath: String, reference: String): String? {
+    val raw = reference.trim().replace('\\', '/')
+    if (raw.isBlank() || raw.startsWith('/') || Regex("^[A-Za-z]:").containsMatchIn(raw)) return null
+    val parentParts = cuePath.substringBeforeLast('/', "").split('/').filter { it.isNotBlank() }
+    val parts = (parentParts + raw.split('/')).filter { it.isNotBlank() }
+    val resolved = mutableListOf<String>()
+    for (part in parts) {
+        when (part) {
+            "." -> Unit
+            ".." -> if (resolved.isEmpty()) return null else resolved.removeAt(resolved.lastIndex)
+            else -> resolved.add(part.lowercase())
+        }
+    }
+    return resolved.takeIf { it.isNotEmpty() }?.joinToString("/")
 }
 
 private fun displayName(context: android.content.Context, uri: android.net.Uri): String = runCatching {

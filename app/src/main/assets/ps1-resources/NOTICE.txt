@@ -1,0 +1,17 @@
+PCSX-ReARMed Android core notice
+
+ArcShell includes the PCSX-ReARMed libretro core for Android ARM64 and x86_64. The embedded core reports r26l-178-ge18c574 and is distributed under GNU GPL version 2. The full GPL text is in COPYING.
+
+Upstream source commit:
+https://github.com/libretro/pcsx_rearmed/tree/e18c57469424764a191275868fa292da5899cb42
+
+Corresponding source archive:
+third_party/pcsx-rearmed/pcsx-rearmed-e18c574.tar.gz
+SHA-256: CAB06E724C17D0B5122DCFA735D548F92FC5DEBC17A3A726AB792B8572024AFF
+
+Pinned upstream git submodule (frontend/libpicofe):
+https://github.com/notaz/libpicofe/tree/a2697389e76744cfa0c56c13a172845c45ede719
+Archive: third_party/pcsx-rearmed/libpicofe-a2697389e76744cfa0c56c13a172845c45ede719.tar.gz
+SHA-256: DBEA47D36DFAE389FFE15FB0450A0241ED81C896C5CA3CD7615CF43AF1B17610
+
+The official Libretro Android buildbot archive names and checksums are recorded in CORE-BINARIES.csv. ArcShell does not include PlayStation firmware or game images.

@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
+import android.provider.DocumentsContract
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.WindowManager
@@ -116,16 +117,31 @@ class EmbeddedGameActivity : ComponentActivity() {
                 return
             }
         }
+        val isPs1 = platform.equals("PS1", ignoreCase = true)
+        val stagePs1File = isPs1 && path.startsWith("content:")
         val stageLargeDiscFile = path.startsWith("content:") &&
             (platform.equals("PS2", ignoreCase = true) || platform.equals("Original Xbox", ignoreCase = true))
-        val needsPreparation = stageLargeDiscFile || core.libraryName.contains("armsx2") || core.libraryName.contains("xemu")
+        val needsPreparation = stagePs1File || stageLargeDiscFile || core.libraryName.contains("armsx2") || core.libraryName.contains("xemu")
         if (needsPreparation) {
-            val preparingLabel = if (platform.equals("Original Xbox", ignoreCase = true)) "Preparing Xbox files…" else "Preparing PS2 game…"
+            val preparingLabel = when {
+                platform.equals("Original Xbox", ignoreCase = true) -> "Preparing Xbox files…"
+                isPs1 -> "Preparing PS1 disc files…"
+                else -> "Preparing PS2 game…"
+            }
             setContent { MaterialTheme { Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) { Text(preparingLabel, color = Color.White) } } }
             lifecycleScope.launch {
-                val readyPath = if (stageLargeDiscFile) {
-                    runCatching { withContext(Dispatchers.IO) { stageGameFile(Uri.parse(path), title) } }.getOrNull()?.absolutePath
-                } else path
+                val readyPath = when {
+                    stagePs1File -> runCatching {
+                        withContext(Dispatchers.IO) { stagePs1GameFile(Uri.parse(path), title) }
+                    }.getOrElse {
+                        toastAndClose(it.message ?: "Could not prepare PS1 disc files.")
+                        return@launch
+                    }.absolutePath
+                    stageLargeDiscFile -> runCatching {
+                        withContext(Dispatchers.IO) { stageGameFile(Uri.parse(path), title) }
+                    }.getOrNull()?.absolutePath
+                    else -> path
+                }
                 if (readyPath.isNullOrBlank()) { toastAndClose("Could not prepare the disc image. Check free storage and file access."); return@launch }
                 if (core.libraryName.contains("armsx2")) {
                     val resourcesReady = runCatching { withContext(Dispatchers.IO) { installArmsx2Resources() } }.isSuccess
@@ -191,6 +207,315 @@ class EmbeddedGameActivity : ComponentActivity() {
         }
     }
 
+    private data class Ps1SafDocument(
+        val uri: Uri,
+        val documentId: String,
+        val displayName: String,
+        val isDirectory: Boolean,
+        val size: Long,
+        val lastModified: Long,
+        val parentDocumentId: String
+    )
+
+    private data class ResolvedPs1Document(val document: Ps1SafDocument, val relativeParts: List<String>)
+
+    /**
+     * Materialize PS1 SAF content before launch. Libretro's single-fd virtual-file
+     * path cannot reliably resolve the sibling tracks referenced by CUE/M3U files.
+     * Only the selected descriptor and its explicit references are copied.
+     */
+    private fun stagePs1GameFile(uri: Uri, title: String): File {
+        val displayName = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            if (!cursor.moveToFirst()) null else {
+                val nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameColumn >= 0) cursor.getString(nameColumn) else null
+            }
+        }?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')
+            ?: "$title.bin"
+        val safeName = displayName.substringAfterLast('/').substringAfterLast('\\')
+            .takeUnless { it.isBlank() || it == "." || it == ".." || '\u0000' in it }
+            ?: "ps1-game.bin"
+        val extension = safeName.substringAfterLast('.', "").lowercase()
+        val stageRoot = File(getExternalFilesDir(null) ?: filesDir, "roms/PS1").apply { mkdirs() }
+        val stableKey = Integer.toUnsignedString(uri.toString().hashCode(), 16)
+        if (extension !in setOf("cue", "m3u", "ccd", "toc", "mdf")) {
+            val target = File(stageRoot, "${stableKey}_$safeName")
+            val info = queryPs1SafDocument(uri, safeName, "")
+            copyPs1SafDocument(info, target)
+            return target
+        }
+
+        val treeInfo = ps1TreeInfo(uri)
+            ?: error("PS1 CUE/M3U/CCD/TOC/MDF sets need sibling-file access. In Library, use Scan folder on the folder containing the complete disc set, then launch the imported entry.")
+        val (treeUri, treeDocumentId, documentId) = treeInfo
+        val parentId = findPs1DocumentParent(treeUri, treeDocumentId, documentId)
+            ?: error("This storage provider did not expose the parent folder for the PS1 disc file. Use Scan folder on the folder containing the complete disc set, then try again.")
+        val selectedParentParts = findPs1DocumentPath(treeUri, treeDocumentId, parentId)
+            ?: error("This storage provider could not represent the PS1 disc path inside the selected folder. Use Scan folder on the complete disc folder and try again.")
+        val selectedParts = selectedParentParts + safeName
+        val rootFolder = File(stageRoot, "${stableKey}_${safeName.substringBeforeLast('.', safeName)}").apply { mkdirs() }
+        val selected = queryPs1SafDocument(uri, safeName, parentId, documentId)
+        val pending = java.util.ArrayDeque<Pair<Ps1SafDocument, List<String>>>()
+        pending.add(selected to selectedParts)
+        val staged = HashSet<String>()
+
+        while (pending.isNotEmpty()) {
+            val (source, relativeParts) = pending.removeFirst()
+            val relativeKey = relativeParts.joinToString("/")
+            if (!staged.add(relativeKey)) continue
+            val target = File(rootFolder, relativeKey)
+            copyPs1SafDocument(source, target)
+
+            when (source.displayName.substringAfterLast('.', "").lowercase()) {
+                "cue" -> {
+                    val references = readPs1Descriptor(source.uri).let(::discTrackReferences)
+                    require(references.isNotEmpty()) { "The PS1 CUE file has no readable FILE track entries." }
+                    references.forEach { reference ->
+                        val resolved = resolvePs1SafReference(treeUri, source.parentDocumentId, reference)
+                            ?: error("PS1 CUE references '$reference', but this storage provider could not expose that sibling. Use Scan folder on the complete disc folder and try again.")
+                        check(!resolved.document.isDirectory) { "PS1 CUE track '$reference' is a folder, not a disc track file." }
+                        pending.add(resolved.document to resolved.relativeParts)
+                    }
+                    val sidecarName = source.displayName.substringBeforeLast('.', source.displayName) + ".sbi"
+                    resolvePs1SafReference(treeUri, source.parentDocumentId, sidecarName)?.let { sidecar ->
+                        if (!sidecar.document.isDirectory) pending.add(sidecar.document to sidecar.relativeParts)
+                    }
+                }
+                "toc" -> {
+                    val references = readPs1Descriptor(source.uri).let(::discTrackReferences)
+                    require(references.isNotEmpty()) { "The PS1 TOC file has no readable track file entries." }
+                    references.forEach { reference ->
+                        val resolved = resolvePs1SafReference(treeUri, source.parentDocumentId, reference)
+                            ?: error("PS1 TOC references '$reference', but this storage provider could not expose that sibling. Use Scan folder on the complete disc folder and try again.")
+                        check(!resolved.document.isDirectory) { "PS1 TOC track '$reference' is a folder, not a disc track file." }
+                        pending.add(resolved.document to resolved.relativeParts)
+                    }
+                }
+                "ccd" -> {
+                    val baseName = source.displayName.substringBeforeLast('.', source.displayName)
+                    val image = resolvePs1SafReference(treeUri, source.parentDocumentId, "$baseName.img")
+                        ?: error("PS1 CCD is missing its same-basename IMG file. Keep the CCD, IMG, and any SUB file together, then scan that folder again.")
+                    pending.add(image.document to image.relativeParts)
+                    resolvePs1SafReference(treeUri, source.parentDocumentId, "$baseName.sub")?.let { sub ->
+                        if (!sub.document.isDirectory) pending.add(sub.document to sub.relativeParts)
+                    }
+                }
+                "mdf" -> {
+                    val baseName = source.displayName.substringBeforeLast('.', source.displayName)
+                    resolvePs1SafReference(treeUri, source.parentDocumentId, "$baseName.mds")?.let { mds ->
+                        check(!mds.document.isDirectory) { "PS1 MDF companion '$baseName.mds' is a folder, not a descriptor file." }
+                        pending.add(mds.document to mds.relativeParts)
+                    }
+                }
+                "m3u" -> {
+                    val references = readPs1Descriptor(source.uri).lineSequence()
+                        .map { it.trim().removePrefix("\uFEFF") }
+                        .filter { it.isNotEmpty() && !it.startsWith("#") }
+                        .toList()
+                    require(references.isNotEmpty()) { "The PS1 M3U playlist contains no disc entries." }
+                    references.forEach { reference ->
+                        val resolved = resolvePs1SafReference(treeUri, source.parentDocumentId, reference)
+                            ?: error("PS1 M3U references '$reference', but this storage provider could not expose that sibling. Use Scan folder on the complete disc folder and try again.")
+                        check(!resolved.document.isDirectory) { "PS1 M3U entry '$reference' is a folder, not a disc image." }
+                        pending.add(resolved.document to resolved.relativeParts)
+                    }
+                }
+            }
+            check(staged.size + pending.size <= 512) { "This PS1 playlist or descriptor references too many files to stage safely." }
+        }
+        return File(rootFolder, selectedParts.joinToString(File.separator))
+    }
+
+    private fun ps1TreeInfo(uri: Uri): Triple<Uri, String, String>? {
+        val authority = uri.authority ?: return null
+        return runCatching {
+            val treeId = DocumentsContract.getTreeDocumentId(uri)
+            val documentId = DocumentsContract.getDocumentId(uri)
+            Triple(DocumentsContract.buildTreeDocumentUri(authority, treeId), treeId, documentId)
+        }.getOrNull()
+    }
+
+    private fun findPs1DocumentParent(treeUri: Uri, treeId: String, documentId: String): String? {
+        if (documentId == treeId) return null
+        val relativePath = when {
+            treeId.endsWith(":") && documentId.startsWith(treeId) -> documentId.removePrefix(treeId).trimStart('/')
+            documentId.startsWith("${treeId.trimEnd('/')}/") -> documentId.removePrefix("${treeId.trimEnd('/')}/")
+            else -> null
+        }
+        if (relativePath != null && relativePath.isNotBlank()) {
+            val parent = relativePath.substringBeforeLast('/', "")
+            return if (parent.isBlank()) treeId else if (treeId.endsWith(":")) "$treeId$parent" else "${treeId.trimEnd('/')}/$parent"
+        }
+
+        // Providers with opaque document IDs need a bounded tree walk to find the
+        // selected file's parent. Avoid unbounded scans on large storage roots.
+        val pending = java.util.ArrayDeque<Pair<String, Int>>()
+        val visited = HashSet<String>()
+        pending.add(treeId to 0)
+        var visitedDocuments = 0
+        while (pending.isNotEmpty() && visitedDocuments < 15_000) {
+            val (parentId, depth) = pending.removeLast()
+            if (!visited.add(parentId) || depth >= 64) continue
+            val children = listPs1SafChildren(treeUri, parentId)
+            for (child in children) {
+                visitedDocuments++
+                if (child.documentId == documentId) return parentId
+                if (child.isDirectory && visitedDocuments < 15_000) pending.add(child.documentId to depth + 1)
+            }
+        }
+        return null
+    }
+
+    /** Return a document path relative to the selected SAF tree, bounded for opaque providers. */
+    private fun findPs1DocumentPath(treeUri: Uri, treeId: String, documentId: String): List<String>? {
+        if (documentId == treeId) return emptyList()
+        val relativePath = when {
+            treeId.endsWith(":") && documentId.startsWith(treeId) -> documentId.removePrefix(treeId).trimStart('/')
+            documentId.startsWith("${treeId.trimEnd('/')}/") -> documentId.removePrefix("${treeId.trimEnd('/')}/")
+            else -> null
+        }
+        if (relativePath != null && relativePath.isNotBlank()) {
+            val parts = relativePath.split('/').filter { it.isNotBlank() }
+            if (parts.none { it == "." || it == ".." }) return parts
+            return null
+        }
+
+        val pending = java.util.ArrayDeque<Triple<String, Int, List<String>>>()
+        val visited = HashSet<String>()
+        pending.add(Triple(treeId, 0, emptyList()))
+        var visitedDocuments = 0
+        while (pending.isNotEmpty() && visitedDocuments < 15_000) {
+            val (parentId, depth, path) = pending.removeLast()
+            if (!visited.add(parentId) || depth >= 64) continue
+            for (child in listPs1SafChildren(treeUri, parentId)) {
+                visitedDocuments++
+                val childPath = path + child.displayName
+                if (child.documentId == documentId) return childPath
+                if (child.isDirectory && visitedDocuments < 15_000) {
+                    pending.add(Triple(child.documentId, depth + 1, childPath))
+                }
+            }
+        }
+        return null
+    }
+
+    private fun queryPs1SafDocument(uri: Uri, fallbackName: String, parentId: String, documentId: String = ""): Ps1SafDocument {
+        var displayName = fallbackName
+        var size = -1L
+        var lastModified = -1L
+        runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameColumn >= 0) displayName = cursor.getString(nameColumn)?.takeIf { it.isNotBlank() } ?: displayName
+                    val sizeColumn = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeColumn >= 0 && !cursor.isNull(sizeColumn)) size = cursor.getLong(sizeColumn)
+                    val modifiedColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                    if (modifiedColumn >= 0 && !cursor.isNull(modifiedColumn)) lastModified = cursor.getLong(modifiedColumn)
+                }
+            }
+        }
+        return Ps1SafDocument(uri, documentId, displayName, false, size, lastModified, parentId)
+    }
+
+    private fun listPs1SafChildren(treeUri: Uri, parentId: String): List<Ps1SafDocument> {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
+        val columns = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED
+        )
+        val result = mutableListOf<Ps1SafDocument>()
+        contentResolver.query(childrenUri, columns, null, null, null)?.use { cursor ->
+            val idColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val typeColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            val sizeColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+            val modifiedColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+            if (idColumn < 0 || nameColumn < 0) return@use
+            while (cursor.moveToNext()) {
+                val childId = cursor.getString(idColumn) ?: continue
+                val name = cursor.getString(nameColumn)?.takeIf { it.isNotBlank() } ?: continue
+                if ('/' in name || '\\' in name || name == "." || name == "..") continue
+                val isDirectory = typeColumn >= 0 && cursor.getString(typeColumn) == DocumentsContract.Document.MIME_TYPE_DIR
+                val size = if (sizeColumn >= 0 && !cursor.isNull(sizeColumn)) cursor.getLong(sizeColumn) else -1L
+                val modified = if (modifiedColumn >= 0 && !cursor.isNull(modifiedColumn)) cursor.getLong(modifiedColumn) else -1L
+                val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                result.add(Ps1SafDocument(childUri, childId, name, isDirectory, size, modified, parentId))
+            }
+        } ?: error("This storage provider could not list the PS1 disc folder. Use Scan folder on the complete disc folder and try again.")
+        return result
+    }
+
+    private fun resolvePs1SafReference(treeUri: Uri, startParentId: String, reference: String): ResolvedPs1Document? {
+        val raw = reference.trim().replace('\\', '/')
+        if (raw.isBlank() || raw.startsWith('/') || Regex("^[A-Za-z]:").containsMatchIn(raw)) return null
+        val parts = raw.split('/').filter { it.isNotBlank() }
+        if (parts.isEmpty() || parts.any { it.indexOf('\u0000') >= 0 }) return null
+        val treeId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: return null
+        var parentId = startParentId
+        val relativeParts = findPs1DocumentPath(treeUri, treeId, startParentId)?.toMutableList() ?: return null
+        var found: Ps1SafDocument? = null
+        for ((index, part) in parts.withIndex()) {
+            when (part) {
+                "." -> Unit
+                ".." -> {
+                    if (relativeParts.isEmpty()) return null
+                    parentId = findPs1DocumentParent(treeUri, treeId, parentId) ?: return null
+                    relativeParts.removeAt(relativeParts.lastIndex)
+                    found = null
+                }
+                else -> {
+                    val match = listPs1SafChildren(treeUri, parentId).firstOrNull { it.displayName.equals(part, ignoreCase = true) } ?: return null
+                    found = match
+                    relativeParts.add(match.displayName)
+                    if (index < parts.lastIndex) {
+                        if (!match.isDirectory) return null
+                        parentId = match.documentId
+                    }
+                }
+            }
+        }
+        return found?.let { ResolvedPs1Document(it, relativeParts.toList()) }
+    }
+
+    private fun readPs1Descriptor(uri: Uri): String {
+        val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: error("Could not read the PS1 CUE/M3U descriptor.")
+        require(bytes.size <= 2 * 1024 * 1024) { "The PS1 CUE/M3U descriptor is unexpectedly large." }
+        return bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
+    }
+
+    private fun discTrackReferences(contents: String): List<String> {
+        val fileLine = Regex("(?im)^\\s*(?:FILE|DATAFILE|AUDIOFILE)\\s+(?:\"([^\"]+)\"|'([^']+)'|(\\S+))\\s+.*$")
+        return fileLine.findAll(contents).mapNotNull { match ->
+            match.groupValues.drop(1).firstOrNull { it.isNotBlank() }
+        }.toList()
+    }
+
+    private fun copyPs1SafDocument(source: Ps1SafDocument, target: File) {
+        target.parentFile?.mkdirs()
+        val stamp = File(target.parentFile, target.name + ".arcshell-source")
+        val stampText = "${source.documentId}\n${source.size}\n${source.lastModified}"
+        if (source.size >= 0L && target.isFile && target.length() == source.size && stamp.isFile && stamp.readText() == stampText) return
+        val temporary = File(target.parentFile, target.name + ".partial")
+        contentResolver.openInputStream(source.uri)?.use { input ->
+            FileOutputStream(temporary).use { output -> input.copyTo(output, 1024 * 1024) }
+        } ?: error("Could not read PS1 disc file ${source.displayName}.")
+        if (source.size >= 0L && temporary.length() != source.size) {
+            temporary.delete()
+            error("PS1 disc file ${source.displayName} changed while it was being copied.")
+        }
+        if (!temporary.renameTo(target)) {
+            temporary.copyTo(target, overwrite = true)
+            temporary.delete()
+        }
+        if (source.size >= 0L) stamp.writeText(stampText)
+    }
+
     private fun stageGameFile(uri: Uri, title: String): File {
         val platformFolder = if (intent.getStringExtra(EXTRA_PLATFORM).equals("Original Xbox", ignoreCase = true)) "Original Xbox" else "PS2"
         val dir = File(getExternalFilesDir(null) ?: filesDir, "roms/$platformFolder").apply { mkdirs() }
@@ -224,13 +549,22 @@ class EmbeddedGameActivity : ComponentActivity() {
             if (platform.equals("PS2", ignoreCase = true)) openGLESVersion = 3
             systemDirectory = File(filesDir, "system").apply { mkdirs() }.absolutePath
             savesDirectory = File(filesDir, "saves").apply { mkdirs() }.absolutePath
-            shader = if (platform.equals("PS2", ignoreCase = true)) ShaderConfig.Default else ShaderConfig.Sharp
+            shader = if (platform.equals("PS2", ignoreCase = true) || platform.equals("PS1", ignoreCase = true)) ShaderConfig.Default else ShaderConfig.Sharp
             preferLowLatencyAudio = true
             rumbleEventsEnabled = true
             if (core.libraryName.contains("armsx2")) {
                 variables = arrayOf(
                     Variable("armsx2_renderer", "OpenGL", "ARMSX2 graphics renderer"),
                     Variable("armsx2_upscale", "1x (native)", "ARMSX2 internal resolution")
+                )
+            } else if (core.libraryName.contains("pcsx_rearmed")) {
+                // Keep the PS1 core on its native-resolution ARM/x86 dynarec path.
+                // Auto threading enables the GPU worker on multi-core phones such as
+                // Snapdragon 680 without imposing it on smaller devices.
+                variables = arrayOf(
+                    Variable("pcsx_rearmed_drc", "enabled", "PS1 dynamic recompiler"),
+                    Variable("pcsx_rearmed_drc_thread", "Auto", "PS1 dynarec threading"),
+                    Variable("pcsx_rearmed_gpu_thread_rendering", "Auto", "PS1 threaded GPU rendering")
                 )
             } else if (core.libraryName.contains("pcee2")) {
                 // ArcShell currently exposes a shared GLES context, but not libretro's
