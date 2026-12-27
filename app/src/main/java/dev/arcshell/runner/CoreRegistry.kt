@@ -9,7 +9,7 @@ object CoreRegistry {
     private val gameExtensions = setOf(
         "nes", "unf", "unif", "sfc", "smc", "gb", "gbc", "gba", "md", "gen", "smd",
         "cue", "ccd", "toc", "cbn", "mdf", "chd", "pbp", "m3u", "bin", "img", "iso", "cso", "zso", "gdi", "cdi", "nds",
-        "n64", "z64", "v64", "3ds", "cci", "cia", "xci", "nsp", "wbfs", "wud", "wad",
+        "n64", "z64", "v64", "3ds", "cci", "3dsx", "cxi", "app", "axf", "xci", "nsp", "wbfs", "wud", "wad",
         "rvz", "gcz", "elf", "pkg", "vpk", "xiso", "exe", "msi"
     )
     private val pathHints = listOf(
@@ -95,7 +95,7 @@ object CoreRegistry {
             "nds" -> "Nintendo DS"
             "n64", "z64", "v64" -> "Nintendo 64"
             "gdi", "cdi" -> "Dreamcast"
-            "3ds", "cci", "cia" -> "Nintendo 3DS"
+            "3ds", "cci", "3dsx", "cxi", "app", "axf" -> "Nintendo 3DS"
             "xci", "nsp" -> "Nintendo Switch"
             "wbfs", "wud", "wad" -> "Wii"
             "exe" -> if (hintedPlatform == "PS1") "PS1" else "Windows PC"

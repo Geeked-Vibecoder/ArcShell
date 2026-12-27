@@ -228,6 +228,8 @@ private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -
         GuidePanel("1 · Add a game", "In Library, tap Import file for one game or Scan folder to search that folder and all nested folders. ArcShell detects consoles from file types and folder names; it asks you only when a disc image is ambiguous.", "Open Library", onLibrary)
         GuidePanel("2 · Start playing", "Tap Play on an imported game. The app uses its bundled core for supported systems. Touch controls include a D-pad, two analog sticks, face buttons, and shoulder buttons. Compatible Bluetooth or USB controllers can also send input.", "Go to Library", onLibrary)
         GuidePanel("3 · PlayStation", "The bundled PS1 core supports CUE, CHD, PBP, M3U, CCD, TOC, and MDF disc files. Use Scan folder for CUE/M3U/CCD/TOC/MDF sets so referenced tracks and optional MDS sidecars can be staged together. BIN/IMG/ISO need a PS1 folder hint or manual console assignment. You can import your SCPH-1001 BIOS in Settings → PS1 firmware; the core has an HLE fallback if no BIOS is set.", "PS1 firmware settings", onSettings)
+        GuidePanel("Nintendo DS and Nintendo 64", "Import a .nds game for melonDS or a .z64, .n64, or .v64 game for Mupen64Plus Next. DS BIOS and firmware files are optional; N64 cartridge games need no BIOS. DS uses the D-pad, face buttons, L/R, and direct touch on the game screen for stylus input. Both systems use bundled cores on ARM64 phones and x86_64 Android emulators. Compatibility varies by game.", "Go to Library", onLibrary)
+        GuidePanel("Nintendo 3DS", "Citra supports .3ds, .cci, .3dsx, .cxi, .app, and .elf files. Decrypted games can load without keys; encrypted games need aes_keys.txt dumped from your own 3DS. Import that file in Settings → Nintendo 3DS keys. Citra is experimental and can be demanding, so start at native resolution and expect game-specific limits.", "3DS key settings", onSettings)
         GuidePanel("4 · Set up PS2", "Import a BIOS dumped from your own PS2 in Settings → PS2 firmware. Then import your PS2 game image and launch it from Library. ArcShell selects its PS2 core for your device, starts at native 1× resolution, and uses OpenGL ES on ARM64. Speed and compatibility still vary by game and device.", "PS2 settings", onSettings)
         GuidePanel("5 · Prepare Original Xbox", "Open Settings → Original Xbox firmware and import the 512 byte MCPX 1.0 boot ROM and Complex 4627 BIOS dumped from your own console. ArcShell creates its clean starter HDD on first launch. In Library, import an Xbox XISO (.xiso) or compatible Xbox-format (.iso) image; a raw Redump ISO needs conversion to XISO first.", "Xbox settings", onSettings)
         GuidePanel("6 · Play Original Xbox", "Tap Play on the Xbox game. It opens in landscape with Xbox touch controls: left stick moves, right stick looks, A/B/X/Y are the face buttons, and LB/RB/LT/RT are on the left control cluster. Tap Pause at the top to resume or exit to Library. Save from inside the game; xemu does not support ArcShell save states. Xbox is experimental. Halo's first-level 3D interior and tutorial controls have been verified in MuMu, but other games and physical Android devices still need testing.", "Go to Library", onLibrary)
@@ -315,6 +317,7 @@ private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -
     val ps2ForceDoublePresent by appSettings.ps2ForceDoublePresentDefault().collectAsStateWithLifecycle(false)
     var biosStatus by remember { mutableStateOf("") }
     var ps1BiosStatus by remember { mutableStateOf(readPs1BiosStatus(context)) }
+    var citraKeysStatus by remember { mutableStateOf(readCitraKeysStatus(context)) }
     var xboxMcpXStatus by remember { mutableStateOf(xboxFirmwareStatus(context, "mcpx_1.0.bin", 512L)) }
     var xboxBiosStatus by remember { mutableStateOf(readXboxBiosStatus(context)) }
     val ps1BiosPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -343,6 +346,33 @@ private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -
                 }
                 ps1BiosStatus = "SCPH-1001 ready · verified 512 KB"
             }.onFailure { ps1BiosStatus = "PS1 BIOS import failed: ${it.message}" }
+        }
+    }
+    val citraKeysPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            runCatching {
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("Could not read the selected 3DS key file")
+                }
+                require(bytes.isNotEmpty() && bytes.size <= 1024 * 1024) { "Choose a non-empty aes_keys.txt file under 1 MB" }
+                val text = bytes.toString(Charsets.UTF_8)
+                require(text.lineSequence().any { line -> Regex("(?i)^\\s*[^#=]+\\s*=\\s*[0-9a-f]{32}(?:\\s*(?:#.*)?)?$").matches(line) }) {
+                    "This does not look like a Citra aes_keys.txt file"
+                }
+                withContext(Dispatchers.IO) {
+                    val folder = File(context.filesDir, "saves/Citra/sysdata").apply { mkdirs() }
+                    val target = File(folder, "aes_keys.txt")
+                    val temporary = File(folder, "aes_keys.txt.partial")
+                    temporary.writeBytes(bytes)
+                    if (!temporary.renameTo(target)) {
+                        temporary.copyTo(target, overwrite = true)
+                        temporary.delete()
+                    }
+                }
+                citraKeysStatus = "3DS keys ready · ${bytes.size} bytes"
+            }.onFailure { citraKeysStatus = "3DS key import failed: ${it.message}" }
         }
     }
     val ps2BiosPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -429,6 +459,10 @@ private fun LibraryScreen(games: List<GameEntity>, grid: Boolean, onToggle: () -
             Button(onClick = { ps1BiosPicker.launch(arrayOf("*/*")) }) { Icon(Icons.Default.FolderOpen, null); Text(" Import PS1 BIOS") }
             Text(ps1BiosStatus, color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
         }
+        SettingsPanel("Nintendo 3DS keys", "Decrypted .3ds/.cci images usually need no keys. Encrypted images require aes_keys.txt dumped from your own 3DS; ArcShell stores it in Citra's app-private system data folder.") {
+            Button(onClick = { citraKeysPicker.launch(arrayOf("text/plain", "text/*", "application/octet-stream", "*/*")) }) { Icon(Icons.Default.FolderOpen, null); Text(" Import 3DS keys") }
+            Text(citraKeysStatus, color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+        }
         SettingsPanel("PS2 firmware", "PCSX2 requires a BIOS dumped from your own PS2. ArcShell stores it in system/pcsx2/bios.") {
             Button(onClick = { ps2BiosPicker.launch(arrayOf("*/*")) }) { Icon(Icons.Default.FolderOpen, null); Text(" Import PS2 BIOS") }
             if (biosStatus.isNotBlank()) Text(biosStatus, color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
@@ -499,6 +533,12 @@ private fun xboxFirmwareStatus(context: android.content.Context, filename: Strin
     if (file.length() != expectedSize) return "$filename · wrong size (${file.length()} bytes)"
     val md5 = MessageDigest.getInstance("MD5").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
     return if (md5.equals("d49c52a4102f6df7bcf8d0617ac475ed", ignoreCase = true)) "MCPX 1.0 ready · verified 512 bytes" else "MCPX file exists · checksum does not match"
+}
+
+private fun readCitraKeysStatus(context: android.content.Context): String {
+    val file = File(context.filesDir, "saves/Citra/sysdata/aes_keys.txt")
+    if (!file.isFile) return "aes_keys.txt · not imported (only needed for encrypted 3DS games)"
+    return if (file.length() in 1..(1024 * 1024).toLong()) "3DS keys ready · ${file.length()} bytes" else "3DS key file exists · unexpected size (${file.length()} bytes)"
 }
 
 private fun readXboxBiosStatus(context: android.content.Context): String {

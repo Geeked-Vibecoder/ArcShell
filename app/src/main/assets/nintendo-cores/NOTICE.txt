@@ -1,0 +1,7 @@
+ArcShell bundles the following Libretro Android cores for Nintendo systems:
+
+- melonDS (Nintendo DS), GPL-3.0-or-later; upstream source: https://github.com/libretro/melonDS
+- Mupen64Plus-Next (Nintendo 64), upstream source: https://github.com/libretro/mupen64plus-libretro-nx (GPL-2.0)
+- Citra (Nintendo 3DS), upstream source: https://github.com/libretro/citra2018 (GPL-2.0)
+
+The Android x86_64 core archives are from the official Libretro buildbot. Their archive SHA-256 values and extracted library sizes are listed in CORE-BINARIES.csv. Core authors retain their copyrights and license terms. ArcShell does not include console firmware, decryption keys, or game files.

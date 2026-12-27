@@ -6,7 +6,7 @@ ArcShell is a standalone Android frontend for game files supplied by the user. I
 
 ## Current platform targets
 
-Bundled ARM64 core libraries are present for NES, SNES, Game Boy and Game Boy Color, Game Boy Advance, Sega Genesis, PlayStation 1, Nintendo DS, Nintendo 64, Dreamcast, PSP, GameCube and Wii, Nintendo 3DS, PlayStation 2, and PlayStation Vita. PlayStation 1 has bundled PCSX-ReARMed cores for ARM64 and x86_64. ARM64 PS2 games route to the standalone ARMSX2 libretro core with an OpenGL ES renderer; x86_64 uses the bundled PCSX2 core. The x86_64 emulator build contains a smaller core set. Compatibility varies by core, game, firmware, and device.
+Bundled ARM64 core libraries are present for NES, SNES, Game Boy and Game Boy Color, Game Boy Advance, Sega Genesis, PlayStation 1, Nintendo DS, Nintendo 64, Dreamcast, PSP, GameCube and Wii, Nintendo 3DS, PlayStation 2, and PlayStation Vita. The x86_64 build includes Nintendo DS, Nintendo 64, and Nintendo 3DS cores as well as PS1, PS2, Xbox, and selected older systems. PS1, DS, N64, and 3DS cores are bundled for both ARM64 phones and x86_64 Android emulators. ARM64 PS2 games route to the standalone ARMSX2 libretro core with an OpenGL ES renderer; x86_64 uses the bundled PCSX2 core. Compatibility varies by core, game, firmware, and device.
 
 **More consoles are planned.** Original Xbox has an experimental xemu runtime on ARM64 and x86_64. Halo's opening level was verified rendering and responding to touch controls in MuMu for a 3 minute 30 second play check. This does not verify the full campaign, all Xbox games, or native ARM64 performance. PlayStation 3, Nintendo Switch, and Windows PC remain future targets without working runtimes in this version.
 
@@ -25,6 +25,12 @@ Bundled ARM64 core libraries are present for NES, SNES, Game Boy and Game Boy Co
 3. For PS2, open **Settings → PS2 firmware** and import a BIOS dumped from your own console. ArcShell copies it into its app-private PS2 BIOS directory. The BIOS is not included in this repository or APK. On ARM64, ArcShell installs the matching ARMSX2 resource files automatically and starts at native 1× resolution.
 4. Return to **Library** and press **Play**. Use the four-way D-pad, dual analog sticks, face and shoulder buttons, or a compatible connected controller.
 5. Open **Guide** in the launcher for the in-app walkthrough. While playing, Pause or Android Back opens Resume, Save State, Load State, and Exit.
+
+## Nintendo DS, Nintendo 64, and Nintendo 3DS
+
+ArcShell bundles melonDS for Nintendo DS, Mupen64Plus Next for Nintendo 64, and the Citra libretro core for Nintendo 3DS on ARM64 and x86_64. Import `.nds` files for DS, `.z64`, `.n64`, or `.v64` files for N64, and `.3ds`, `.cci`, `.3dsx`, `.cxi`, `.app`, or `.elf` content for 3DS. ArcShell auto-detects these file types and scans nested ROM folders; `.elf` is shared with other systems, so a 3DS folder hint or manual assignment is needed for it.
+
+melonDS can run without external DS BIOS or firmware files. N64 cartridge games do not need a BIOS. For encrypted 3DS images, import `aes_keys.txt` dumped from your own console in **Settings → Nintendo 3DS keys**; the key file is not included. Citra is experimental and can be heavy on mobile hardware, so it starts at native resolution. MuMu x86_64 checks reached the DS game's opening sequence and the N64 title/menu. The supplied 3DS image was detected and routed to Citra, which reported that it must be decrypted; no AES key dump was present for a follow-up launch, so 3DS gameplay remains unverified.
 
 ## PlayStation 1
 
@@ -84,7 +90,7 @@ Open the in-app **Guide** for usage help. The detailed development walkthrough r
 
 Install the APK that matches your Android device:
 
-- [Android phones and tablets (ARM64)](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.5.2-arm64-v8a.apk)
-- [MuMu and other x86_64 emulators](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.5.2-x86_64.apk)
+- [Android phones and tablets (ARM64)](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.5.3-arm64-v8a.apk)
+- [MuMu and other x86_64 emulators](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.5.3-x86_64.apk)
 
 Both release APKs are signed with the established ArcShell update key. Android 11 or newer is required. Install the matching ABI APK to update an existing ArcShell release install in place.

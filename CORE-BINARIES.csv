@@ -19,3 +19,6 @@ pcee2-x86_64,pcee2_libretro_android.so.zip,81a960cadaaabf681ea10bce1d3eba5b371d0
 play-arm64-v8a,play_libretro_android.so.zip,1bf20a22ca201409a53d7fbc865c29d9e8b6e1cbb6068e72c815eb4617bc4c94,libplay_libretro_android.so,5532488
 play-x86_64,play_libretro_android.so.zip,72cec871ae8db14d0b5e7b4338d39aae722c8febe897c7445adbc89018752dba,libplay_libretro_android.so,6121064
 "pcsx-rearmed-x86_64","pcsx_rearmed_libretro_android.so.zip","42c360a2a39808aba111f396563853574645a89daf7a37977af89df312aa1e2f","libpcsx_rearmed_libretro_android.so","1992872"
+"melonds-x86_64","melonds_libretro_android.so.zip","B2EEAD8A6BF9B335DE340AC3926EFFE24E29EEF9D58451C3B7C5EA2EAA410E3B","libmelonds_libretro_android.so","2130808"
+"mupen64plus_next_gles3-x86_64","mupen64plus_next_gles3_libretro_android.so.zip","91BD977929ED885B6D12AA2ABA24097148A9F775CA05620890AC12D75F30843E","libmupen64plus_next_gles3_libretro_android.so","3680848"
+"citra-x86_64","citra_libretro_android.so.zip","013F354EA352FD0C7BC509920B0F6E1354F5DCCB6E8929578F463985632852CB","libcitra_libretro_android.so","35471288"

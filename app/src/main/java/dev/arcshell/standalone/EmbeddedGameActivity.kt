@@ -119,13 +119,15 @@ class EmbeddedGameActivity : ComponentActivity() {
         }
         val isPs1 = platform.equals("PS1", ignoreCase = true)
         val stagePs1File = isPs1 && path.startsWith("content:")
+        val stageNintendoFile = path.startsWith("content:") && platform in setOf("Nintendo DS", "Nintendo 64", "Nintendo 3DS")
         val stageLargeDiscFile = path.startsWith("content:") &&
             (platform.equals("PS2", ignoreCase = true) || platform.equals("Original Xbox", ignoreCase = true))
-        val needsPreparation = stagePs1File || stageLargeDiscFile || core.libraryName.contains("armsx2") || core.libraryName.contains("xemu")
+        val needsPreparation = stagePs1File || stageNintendoFile || stageLargeDiscFile || core.libraryName.contains("armsx2") || core.libraryName.contains("xemu")
         if (needsPreparation) {
             val preparingLabel = when {
                 platform.equals("Original Xbox", ignoreCase = true) -> "Preparing Xbox files…"
                 isPs1 -> "Preparing PS1 disc files…"
+                stageNintendoFile -> "Preparing Nintendo game file…"
                 else -> "Preparing PS2 game…"
             }
             setContent { MaterialTheme { Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) { Text(preparingLabel, color = Color.White) } } }
@@ -137,6 +139,9 @@ class EmbeddedGameActivity : ComponentActivity() {
                         toastAndClose(it.message ?: "Could not prepare PS1 disc files.")
                         return@launch
                     }.absolutePath
+                    stageNintendoFile -> runCatching {
+                        withContext(Dispatchers.IO) { stageNintendoGameFile(Uri.parse(path), title, platform) }
+                    }.getOrNull()?.absolutePath
                     stageLargeDiscFile -> runCatching {
                         withContext(Dispatchers.IO) { stageGameFile(Uri.parse(path), title) }
                     }.getOrNull()?.absolutePath
@@ -325,6 +330,43 @@ class EmbeddedGameActivity : ComponentActivity() {
             check(staged.size + pending.size <= 512) { "This PS1 playlist or descriptor references too many files to stage safely." }
         }
         return File(rootFolder, selectedParts.joinToString(File.separator))
+    }
+
+    /** SAF-backed Android document descriptors are not safe for LibretroDroid's native VFS reader.
+     * Materialize Nintendo content once into app-private external storage, then pass a normal path.
+     */
+    private fun stageNintendoGameFile(uri: Uri, title: String, platform: String): File {
+        val row = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            if (!cursor.moveToFirst()) null else {
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                (if (nameIndex >= 0) cursor.getString(nameIndex) else null) to (if (sizeIndex >= 0) cursor.getLong(sizeIndex) else -1L)
+            }
+        }
+        val displayName = row?.first?.takeIf { it.isNotBlank() } ?: title
+        val expectedSize = row?.second ?: -1L
+        val safeName = displayName.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .takeUnless { it.isBlank() || it == "." || it == ".." }
+            ?: "nintendo-game.bin"
+        val folderName = platform.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+        val directory = File(getExternalFilesDir(null) ?: filesDir, "roms/$folderName").apply { mkdirs() }
+        val key = Integer.toUnsignedString(uri.toString().hashCode(), 16)
+        val target = File(directory, "${key}_$safeName")
+        if (target.isFile && target.length() > 0L && (expectedSize <= 0L || target.length() == expectedSize)) return target
+        val partial = File(directory, "${target.name}.partial")
+        try {
+            contentResolver.openInputStream(uri)?.use { input -> FileOutputStream(partial).use { output -> input.copyTo(output, 1024 * 1024) } }
+                ?: error("Could not read the selected Nintendo game file")
+            if (expectedSize > 0L) check(partial.length() == expectedSize) { "The copied game file is incomplete" }
+            if (!partial.renameTo(target)) {
+                partial.copyTo(target, overwrite = true)
+                partial.delete()
+            }
+            return target
+        } finally {
+            if (partial.exists()) partial.delete()
+        }
     }
 
     private fun ps1TreeInfo(uri: Uri): Triple<Uri, String, String>? {
@@ -546,7 +588,7 @@ class EmbeddedGameActivity : ComponentActivity() {
         val interpolationRefreshRate = setInterpolationDisplayMode(isPs2 && ps2Interpolation)
         val data = GLRetroViewData(this).apply {
             coreFilePath = core.libraryName
-            if (platform.equals("PS2", ignoreCase = true)) openGLESVersion = 3
+            if (platform.equals("PS2", ignoreCase = true) || core.libraryName.contains("mupen64plus") || core.libraryName.contains("citra")) openGLESVersion = 3
             systemDirectory = File(filesDir, "system").apply { mkdirs() }.absolutePath
             savesDirectory = File(filesDir, "saves").apply { mkdirs() }.absolutePath
             shader = if (platform.equals("PS2", ignoreCase = true) || platform.equals("PS1", ignoreCase = true)) ShaderConfig.Default else ShaderConfig.Sharp
@@ -625,7 +667,7 @@ class EmbeddedGameActivity : ComponentActivity() {
             MaterialTheme {
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
                     AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
-                    if (!pauseMenuVisible) TouchControls(view, Modifier.fillMaxSize())
+                    if (!pauseMenuVisible) TouchControls(view, platform, Modifier.fillMaxSize())
                     Column(Modifier.align(Alignment.TopCenter).padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("$title · ${core.displayName}", color = Color.White.copy(alpha = 0.65f))
                         if (isPs2 && ps2Interpolation) {
@@ -705,16 +747,15 @@ class EmbeddedGameActivity : ComponentActivity() {
             }
         }
         lifecycleScope.launch {
-            if (platform.equals("PS2", ignoreCase = true) || core.libraryName.contains("pcee2")) {
-                // Connect the pad only after loadGame and retro_init have completed.
-                view.getGLRetroEvents().first { it == GLRetroView.GLRetroEvents.SurfaceCreated }
-                val controllerType = runCatching {
-                    view.getControllers().firstOrNull()?.firstOrNull {
-                        it.description?.contains("DualShock 2", ignoreCase = true) == true
-                    }?.id
-                }.getOrNull() ?: 1 // RETRO_DEVICE_JOYPAD is the libretro fallback.
-                view.setControllerType(0, controllerType)
-            }
+            // Select a joypad on every core after loadGame and retro_init. Several cores
+            // leave port 0 disconnected until the frontend explicitly selects a device.
+            view.getGLRetroEvents().first { it == GLRetroView.GLRetroEvents.SurfaceCreated }
+            val controllerType = runCatching {
+                view.getControllers().firstOrNull()?.firstOrNull {
+                    it.description?.contains("DualShock 2", ignoreCase = true) == true
+                }?.id
+            }.getOrNull() ?: 1 // RETRO_DEVICE_JOYPAD is the libretro fallback.
+            view.setControllerType(0, controllerType)
             view.getGLRetroErrors().flowWithLifecycle(lifecycle, Lifecycle.State.STARTED).collect { code ->
                 val message = when (code) {
                     GLRetroView.ERROR_LOAD_LIBRARY -> "The embedded core could not load on this device."
@@ -827,36 +868,54 @@ private fun PauseMenu(
     }
 }
 
-@Composable private fun TouchControls(view: GLRetroView, modifier: Modifier) {
+@Composable private fun TouchControls(view: GLRetroView, platform: String, modifier: Modifier) {
     BoxWithConstraints(modifier) {
         val compact = maxWidth < 600.dp
         val stickSize = if (compact) (maxWidth * 0.24f).coerceIn(80.dp, 108.dp) else 116.dp
         val buttonSize = if (compact) 40 else 48
-        Row(Modifier.align(Alignment.TopStart).padding(start = 18.dp, top = 28.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PadKey("L2", KeyEvent.KEYCODE_BUTTON_L2, view, if (compact) 38 else 42); PadKey("L1", KeyEvent.KEYCODE_BUTTON_L1, view, if (compact) 38 else 42)
-        }
-        Row(Modifier.align(Alignment.TopEnd).padding(end = if (compact) 106.dp else 130.dp, top = 28.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PadKey("R1", KeyEvent.KEYCODE_BUTTON_R1, view, if (compact) 38 else 42); PadKey("R2", KeyEvent.KEYCODE_BUTTON_R2, view, if (compact) 38 else 42)
-        }
-        if (compact) {
-            DirectionPad(view, buttonSize, Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = stickSize + 42.dp))
-            FaceButtons(view, buttonSize, Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = stickSize + 42.dp))
-            AnalogStick(view, GLRetroView.MOTION_SOURCE_ANALOG_LEFT, "L", stickSize, Modifier.align(Alignment.BottomStart).padding(start = 18.dp, bottom = 10.dp))
-            AnalogStick(view, GLRetroView.MOTION_SOURCE_ANALOG_RIGHT, "R", stickSize, Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 10.dp))
-            Row(Modifier.align(Alignment.BottomCenter).padding(bottom = stickSize + 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                PadKey("SELECT", KeyEvent.KEYCODE_BUTTON_SELECT, view, 38)
-                PadKey("L3", KeyEvent.KEYCODE_BUTTON_THUMBL, view, 30)
-                PadKey("START", KeyEvent.KEYCODE_BUTTON_START, view, 38)
-                PadKey("R3", KeyEvent.KEYCODE_BUTTON_THUMBR, view, 30)
+        val isNintendoDs = platform.equals("Nintendo DS", ignoreCase = true)
+        if (isNintendoDs) {
+            // DS games use the D-pad, face buttons, shoulders, and the touch surface.
+            // Keep analog sticks and center controls off the two-screen picture.
+            Row(Modifier.align(Alignment.TopStart).padding(start = 18.dp, top = 28.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PadKey("L", KeyEvent.KEYCODE_BUTTON_L1, view, if (compact) 38 else 42)
+            }
+            Row(Modifier.align(Alignment.TopEnd).padding(end = if (compact) 106.dp else 130.dp, top = 28.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PadKey("R", KeyEvent.KEYCODE_BUTTON_R1, view, if (compact) 38 else 42)
+            }
+            DirectionPad(view, buttonSize, Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = 24.dp))
+            FaceButtons(view, buttonSize, Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 24.dp))
+            Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                PadKey("SELECT", KeyEvent.KEYCODE_BUTTON_SELECT, view, if (compact) 36 else 42)
+                PadKey("START", KeyEvent.KEYCODE_BUTTON_START, view, if (compact) 36 else 42)
             }
         } else {
-            DirectionPad(view, buttonSize, Modifier.align(Alignment.BottomStart).padding(start = 20.dp, bottom = 24.dp))
-            FaceButtons(view, buttonSize, Modifier.align(Alignment.BottomEnd).padding(end = 22.dp, bottom = 30.dp))
-            AnalogStick(view, GLRetroView.MOTION_SOURCE_ANALOG_LEFT, "L", stickSize, Modifier.align(Alignment.BottomStart).padding(start = maxWidth * 0.25f, bottom = 12.dp))
-            AnalogStick(view, GLRetroView.MOTION_SOURCE_ANALOG_RIGHT, "R", stickSize, Modifier.align(Alignment.BottomEnd).padding(end = maxWidth * 0.25f, bottom = 12.dp))
-            Row(Modifier.align(Alignment.BottomCenter).padding(bottom = stickSize + 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                PadKey("SELECT", KeyEvent.KEYCODE_BUTTON_SELECT, view, 46); PadKey("L3", KeyEvent.KEYCODE_BUTTON_THUMBL, view, 42)
-                PadKey("START", KeyEvent.KEYCODE_BUTTON_START, view, 46); PadKey("R3", KeyEvent.KEYCODE_BUTTON_THUMBR, view, 42)
+            Row(Modifier.align(Alignment.TopStart).padding(start = 18.dp, top = 28.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PadKey("L2", KeyEvent.KEYCODE_BUTTON_L2, view, if (compact) 38 else 42); PadKey("L1", KeyEvent.KEYCODE_BUTTON_L1, view, if (compact) 38 else 42)
+            }
+            Row(Modifier.align(Alignment.TopEnd).padding(end = if (compact) 106.dp else 130.dp, top = 28.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PadKey("R1", KeyEvent.KEYCODE_BUTTON_R1, view, if (compact) 38 else 42); PadKey("R2", KeyEvent.KEYCODE_BUTTON_R2, view, if (compact) 38 else 42)
+            }
+            if (compact) {
+                DirectionPad(view, buttonSize, Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = stickSize + 42.dp))
+                FaceButtons(view, buttonSize, Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = stickSize + 42.dp))
+                AnalogStick(view, GLRetroView.MOTION_SOURCE_ANALOG_LEFT, "L", stickSize, Modifier.align(Alignment.BottomStart).padding(start = 18.dp, bottom = 10.dp))
+                AnalogStick(view, GLRetroView.MOTION_SOURCE_ANALOG_RIGHT, "R", stickSize, Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 10.dp))
+                Row(Modifier.align(Alignment.BottomCenter).padding(bottom = stickSize + 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    PadKey("SELECT", KeyEvent.KEYCODE_BUTTON_SELECT, view, 38)
+                    PadKey("L3", KeyEvent.KEYCODE_BUTTON_THUMBL, view, 30)
+                    PadKey("START", KeyEvent.KEYCODE_BUTTON_START, view, 38)
+                    PadKey("R3", KeyEvent.KEYCODE_BUTTON_THUMBR, view, 30)
+                }
+            } else {
+                DirectionPad(view, buttonSize, Modifier.align(Alignment.BottomStart).padding(start = 20.dp, bottom = 24.dp))
+                FaceButtons(view, buttonSize, Modifier.align(Alignment.BottomEnd).padding(end = 22.dp, bottom = 30.dp))
+                AnalogStick(view, GLRetroView.MOTION_SOURCE_ANALOG_LEFT, "L", stickSize, Modifier.align(Alignment.BottomStart).padding(start = maxWidth * 0.25f, bottom = 12.dp))
+                AnalogStick(view, GLRetroView.MOTION_SOURCE_ANALOG_RIGHT, "R", stickSize, Modifier.align(Alignment.BottomEnd).padding(end = maxWidth * 0.25f, bottom = 12.dp))
+                Row(Modifier.align(Alignment.BottomCenter).padding(bottom = stickSize + 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PadKey("SELECT", KeyEvent.KEYCODE_BUTTON_SELECT, view, 46); PadKey("L3", KeyEvent.KEYCODE_BUTTON_THUMBL, view, 42)
+                    PadKey("START", KeyEvent.KEYCODE_BUTTON_START, view, 46); PadKey("R3", KeyEvent.KEYCODE_BUTTON_THUMBR, view, 42)
+                }
             }
         }
     }
