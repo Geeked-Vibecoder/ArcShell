@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.provider.DocumentsContract
+import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.WindowManager
@@ -751,11 +752,18 @@ class EmbeddedGameActivity : ComponentActivity() {
             // leave port 0 disconnected until the frontend explicitly selects a device.
             view.getGLRetroEvents().first { it == GLRetroView.GLRetroEvents.SurfaceCreated }
             val controllerType = runCatching {
-                view.getControllers().firstOrNull()?.firstOrNull {
-                    it.description?.contains("DualShock 2", ignoreCase = true) == true
-                }?.id
+                val portZeroTypes = view.getControllers().firstOrNull().orEmpty()
+                when {
+                    core.libraryName.contains("citra", ignoreCase = true) ->
+                        portZeroTypes.firstOrNull { it.description?.contains("Nintendo 3DS", ignoreCase = true) == true }?.id
+                            ?: portZeroTypes.firstOrNull { it.description?.contains("3DS", ignoreCase = true) == true }?.id
+                    else -> portZeroTypes.firstOrNull { it.description?.contains("DualShock 2", ignoreCase = true) == true }?.id
+                }
             }.getOrNull() ?: 1 // RETRO_DEVICE_JOYPAD is the libretro fallback.
             view.setControllerType(0, controllerType)
+            if (core.libraryName.contains("citra", ignoreCase = true)) {
+                Log.i("ArcShellInput", "Citra port 0 controller type=$controllerType")
+            }
             view.getGLRetroErrors().flowWithLifecycle(lifecycle, Lifecycle.State.STARTED).collect { code ->
                 val message = when (code) {
                     GLRetroView.ERROR_LOAD_LIBRARY -> "The embedded core could not load on this device."
@@ -874,6 +882,7 @@ private fun PauseMenu(
         val stickSize = if (compact) (maxWidth * 0.24f).coerceIn(80.dp, 108.dp) else 116.dp
         val buttonSize = if (compact) 40 else 48
         val isNintendoDs = platform.equals("Nintendo DS", ignoreCase = true)
+        val isNintendo3Ds = platform.equals("Nintendo 3DS", ignoreCase = true)
         if (isNintendoDs) {
             // DS games use the D-pad, face buttons, shoulders, and the touch surface.
             // Keep analog sticks and center controls off the two-screen picture.
@@ -889,6 +898,48 @@ private fun PauseMenu(
                 PadKey("SELECT", KeyEvent.KEYCODE_BUTTON_SELECT, view, if (compact) 36 else 42)
                 PadKey("START", KeyEvent.KEYCODE_BUTTON_START, view, if (compact) 36 else 42)
             }
+        } else if (isNintendo3Ds) {
+            // Match the handheld's control layout and keep the controls off the two screens.
+            // The controller bridge converts Android A/B and X/Y to the corresponding
+            // RetroPad buttons, so these Android key codes deliberately look reversed.
+            val threeDsStickSize = if (compact) 82.dp else 94.dp
+            val threeDsButtonSize = if (compact) 38 else 44
+            val dpadBottom = threeDsStickSize + if (compact) 92.dp else 104.dp
+            Row(Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = 26.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                PadKey("L", KeyEvent.KEYCODE_BUTTON_L1, view, if (compact) 36 else 40)
+                PadKey("SELECT", KeyEvent.KEYCODE_BUTTON_SELECT, view, if (compact) 36 else 40)
+            }
+            Row(Modifier.align(Alignment.TopEnd).padding(end = if (compact) 104.dp else 132.dp, top = 26.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                PadKey("R", KeyEvent.KEYCODE_BUTTON_R1, view, if (compact) 36 else 40)
+                PadKey("START", KeyEvent.KEYCODE_BUTTON_START, view, if (compact) 36 else 40)
+            }
+            DirectionPad(
+                view,
+                if (compact) 36 else 42,
+                Modifier.align(Alignment.BottomStart).padding(start = 14.dp, bottom = dpadBottom)
+            )
+            AnalogStick(
+                view,
+                GLRetroView.MOTION_SOURCE_ANALOG_LEFT,
+                "Circle Pad",
+                diameter = threeDsStickSize,
+                modifier = Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = 14.dp),
+                dpadFromAnalog = false
+            )
+            Nintendo3DSFaceButtons(
+                view,
+                threeDsButtonSize,
+                Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = dpadBottom)
+            )
+            // Optional C-stick input for New Nintendo 3DS titles that use it.
+            AnalogStick(
+                view,
+                GLRetroView.MOTION_SOURCE_ANALOG_RIGHT,
+                "C-Stick",
+                diameter = if (compact) 68.dp else 78.dp,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 22.dp, bottom = 20.dp),
+                dpadFromAnalog = false
+            )
         } else {
             Row(Modifier.align(Alignment.TopStart).padding(start = 18.dp, top = 28.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PadKey("L2", KeyEvent.KEYCODE_BUTTON_L2, view, if (compact) 38 else 42); PadKey("L1", KeyEvent.KEYCODE_BUTTON_L1, view, if (compact) 38 else 42)
@@ -921,6 +972,18 @@ private fun PauseMenu(
     }
 }
 
+@Composable private fun Nintendo3DSFaceButtons(view: GLRetroView, size: Int, modifier: Modifier = Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        PadKey("X", KeyEvent.KEYCODE_BUTTON_Y, view, size)
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+            PadKey("Y", KeyEvent.KEYCODE_BUTTON_X, view, size)
+            Spacer(Modifier.size(size.dp))
+            PadKey("A", KeyEvent.KEYCODE_BUTTON_B, view, size)
+        }
+        PadKey("B", KeyEvent.KEYCODE_BUTTON_A, view, size)
+    }
+}
+
 @Composable private fun DirectionPad(view: GLRetroView, size: Int, modifier: Modifier = Modifier) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         PadKey("▲", KeyEvent.KEYCODE_DPAD_UP, view, size)
@@ -942,7 +1005,14 @@ private fun PauseMenu(
     }
 }
 
-@Composable private fun AnalogStick(view: GLRetroView, motionSource: Int, label: String, diameter: Dp = 128.dp, modifier: Modifier = Modifier) {
+@Composable private fun AnalogStick(
+    view: GLRetroView,
+    motionSource: Int,
+    label: String,
+    diameter: Dp = 128.dp,
+    modifier: Modifier = Modifier,
+    dpadFromAnalog: Boolean = true
+) {
     var knobX by remember(view) { mutableStateOf(0f) }
     var knobY by remember(view) { mutableStateOf(0f) }
     Box(modifier.size(diameter).pointerInput(view, motionSource) {
@@ -962,7 +1032,7 @@ private fun PauseMenu(
                 knobX = x
                 knobY = y
                 view.sendMotionEvent(motionSource, x, y)
-                if (motionSource == GLRetroView.MOTION_SOURCE_ANALOG_LEFT) {
+                if (dpadFromAnalog && motionSource == GLRetroView.MOTION_SOURCE_ANALOG_LEFT) {
                     val nextDirections = buildSet {
                         if (x < -0.48f) add(KeyEvent.KEYCODE_DPAD_LEFT)
                         if (x > 0.48f) add(KeyEvent.KEYCODE_DPAD_RIGHT)
@@ -1012,8 +1082,11 @@ private fun PauseMenu(
     Surface(color = Color(0xBB263044), contentColor = Color.White, shape = CircleShape, modifier = Modifier.size(size.dp).pointerInput(view, keyCode) {
         detectTapGestures(onPress = {
             view.sendKeyEvent(KeyEvent.ACTION_DOWN, keyCode)
-            tryAwaitRelease()
-            view.sendKeyEvent(KeyEvent.ACTION_UP, keyCode)
+            try {
+                tryAwaitRelease()
+            } finally {
+                view.sendKeyEvent(KeyEvent.ACTION_UP, keyCode)
+            }
         })
     }) { Box(contentAlignment = Alignment.Center) { Text(label, style = MaterialTheme.typography.labelSmall) } }
 }
