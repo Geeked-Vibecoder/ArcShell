@@ -30,7 +30,7 @@ Bundled ARM64 core libraries are present for NES, SNES, Game Boy and Game Boy Co
 
 ArcShell bundles melonDS for Nintendo DS, Mupen64Plus Next for Nintendo 64, and the Citra libretro core for Nintendo 3DS on ARM64 and x86_64. Import `.nds` files for DS, `.z64`, `.n64`, or `.v64` files for N64, and `.3ds`, `.cci`, `.3dsx`, `.cxi`, `.app`, or `.elf` content for 3DS. ArcShell auto-detects these file types and scans nested ROM folders; `.elf` is shared with other systems, so a 3DS folder hint or manual assignment is needed for it.
 
-melonDS can run without external DS BIOS or firmware files. N64 cartridge games do not need a BIOS. For encrypted 3DS images, import `aes_keys.txt` dumped from your own console in **Settings → Nintendo 3DS keys**; the key file is not included. Citra is experimental and can be heavy on mobile hardware, so it starts at native resolution. MuMu x86_64 checks reached the DS game's opening sequence and the N64 title/menu. The supplied 3DS image was detected and routed to Citra, which reported that it must be decrypted; no AES key dump was present for a follow-up launch, so 3DS gameplay remains unverified.
+melonDS can run without external DS BIOS or firmware files. N64 cartridge games do not need a BIOS. For encrypted 3DS images, import `aes_keys.txt` dumped from your own console in **Settings → Nintendo 3DS keys**; the key file is not included. Citra is experimental and can be heavy on mobile hardware, so it starts at native resolution. MuMu x86_64 checks reached the DS game's opening sequence, the N64 title/menu, and the supplied 3DS game's title/menu after importing the user's AES key dump. These checks verify startup and rendering, not the full game catalog or sustained gameplay for every title.
 
 ## PlayStation 1
 
