@@ -90,9 +90,15 @@ Open the in-app **Guide** for usage help. The detailed development walkthrough r
 
 ## Downloads
 
+### ArcShell 1.5.4
+
+This release updates Nintendo 3DS controls with a handheld-style A/B/X/Y layout, a separate Circle Pad and C-Stick, D-pad, L/R, and Start/Select. Citra selects its advertised 3DS controller type when available, and touch buttons release on interrupted presses. The release builds and signatures were verified. MuMu remained minimized during this release check, so the new mapping has not yet been verified in 3DS gameplay.
+
 Install the APK that matches your Android device:
 
-- [Android phones and tablets (ARM64)](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.5.4-arm64-v8a.apk)
-- [MuMu and other x86_64 emulators](https://github.com/Geeked-Vibecoder/ArcShell/raw/refs/heads/main/releases/ArcShell-1.5.4-x86_64.apk)
+- [Android phones and tablets (ARM64)](https://github.com/Geeked-Vibecoder/ArcShell/releases/download/v1.5.4/ArcShell-1.5.4-arm64-v8a.apk)
+- [MuMu and other x86_64 emulators](https://github.com/Geeked-Vibecoder/ArcShell/releases/download/v1.5.4/ArcShell-1.5.4-x86_64.apk)
+
+[View the ArcShell 1.5.4 release notes](https://github.com/Geeked-Vibecoder/ArcShell/releases/tag/v1.5.4).
 
 Both release APKs are signed with the established ArcShell update key. Android 11 or newer is required. Install the matching ABI APK to update an existing ArcShell release install in place.
